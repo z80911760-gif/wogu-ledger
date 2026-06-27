@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "api_server",
+      "runtimeExecutable": "/Users/liyang/.openclaw/agents/shangjinrenwu/workspace/wogu-ledger/.venv/bin/python",
+      "runtimeArgs": ["api_server.py"],
+      "port": 8899
+    },
+    {
+      "name": "streamlit_app",
+      "runtimeExecutable": "/Users/liyang/.openclaw/agents/shangjinrenwu/workspace/wogu-ledger/.venv/bin/streamlit",
+      "runtimeArgs": ["run", "src/dashboard/app.py", "--server.headless=true"],
+      "port": 8501
+    }
+  ]
+}

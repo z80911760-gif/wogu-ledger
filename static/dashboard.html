@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>渥古灯饰 · 智能财务系统</title>
+<style>
+/* 系统字体 — 避免 Google Fonts CDN 被墙导致页面卡死 */
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif; }
+</style>
+<link rel="stylesheet" href="/dashboard.css?v=12">
+</head>
+<body>
+<!-- 顶部导航 -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#"><span class="brand-icon">💡</span><span class="brand-text">渥古灯饰</span><span class="brand-badge">PRO</span></a>
+    <div class="store-selector" id="storeSelector">
+      <select id="storeSelect" class="store-select" onchange="changeStore(this.value)">
+        <option value="">🏪 全部店铺</option>
+      </select>
+      <span class="store-add" id="storeAdd" title="添加店铺">+</span>
+    </div>
+    <nav class="topnav">
+      <a class="topnav-item active" data-page="home">📊 概览</a>
+      <a class="topnav-item" data-page="catalog">🖼️ 图库</a>
+      <a class="topnav-item" data-page="quotes">📋 报价</a>
+      <a class="topnav-item" data-page="matching">🔗 匹配</a>
+      <a class="topnav-item" data-page="profit">💰 利润</a>
+      <a class="topnav-item" data-page="alerts">⚠️ 预警</a>
+      <a class="topnav-item" data-page="import">📥 导入</a>
+      <a class="topnav-item" data-page="guide">📖 教程</a>
+    </nav>
+    <div class="topbar-actions">
+      <span class="status-dot online"></span>
+      <span class="status-text">系统运行中</span>
+    </div>
+  </div>
+</header>
+
+<!-- 主内容 -->
+<main id="main">
+  <div class="skeleton">
+    <div class="skeleton-cards">
+      <div class="skeleton-card"></div><div class="skeleton-card"></div>
+      <div class="skeleton-card"></div><div class="skeleton-card"></div>
+    </div>
+    <div class="skeleton-chart"></div>
+  </div>
+</main>
+
+<!-- Toast -->
+<div id="toast" class="toast"></div>
+
+<script>
+// 页面加载标记
+window._pageLoaded = Date.now();
+document.getElementById('main').innerHTML = '<div style="text-align:center;padding:4rem;color:var(--text2)"><div class="spinner" style="width:32px;height:32px;border:3px solid var(--border);border-top-color:var(--primary);border-radius:50%;animation:spin 0.8s linear infinite;margin:0 auto 1rem"></div><p>正在加载数据…</p></div>';
+</script>
+<script src="/dashboard.js?v=12"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+sqlalchemy>=2.0
+pandas
+openpyxl
+click
+streamlit
+plotly
+sentence-transformers
+faiss-cpu
+pytest
+black
+ruff
+flask>=3.0
+flask-cors>=4.0
+
+# 图片缩略图生成（按需）
+Pillow>=10.0

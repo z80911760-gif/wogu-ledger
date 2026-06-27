@@ -1,0 +1,1226 @@
+/* 渥古灯饰 Dashboard v3 — 完整交互逻辑 */
+(function() {
+'use strict';
+
+const $ = (s, p) => (p||document).querySelector(s);
+const $$ = (s, p) => [...(p||document).querySelectorAll(s)];
+
+let currentPage = 'home';
+let currentCat = '';
+let currentSupplier = '';
+let currentPageNum = 1;
+const PER_PAGE = 20;
+let currentSort = 'margin';
+let currentDays = 30;
+let currentStoreId = '';  // 空=全部店铺
+
+// ── 工具 ──
+const fmt = n => (+n).toLocaleString('zh-CN', {minimumFractionDigits:2,maximumFractionDigits:2});
+const fmtInt = n => (+n).toLocaleString('zh-CN');
+const esc = s => { const d=document.createElement('div'); d.textContent=s; return d.innerHTML; };
+const thumb = p => p ? '/api/images/' + p.replace('data/images/','data/thumbnails/').replace('.jpeg','.jpg') : '';
+const fullImg = p => p ? '/api/images/' + p : '';
+
+async function api(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+function toast(msg, type) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.className = 'toast ' + (type||'') + ' show';
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => el.classList.remove('show'), 3000);
+}
+
+// ── 店铺管理 ──
+async function loadStores() {
+  try {
+    const d = await api('/api/stores');
+    const sel = $('#storeSelect');
+    if (!sel) return;
+    sel.innerHTML = '<option value="">🏪 全部店铺</option>' +
+      d.data.map(s => `<option value="${s.id}" ${s.id==currentStoreId?'selected':''}>🏪 ${esc(s.name)}</option>`).join('');
+  } catch(e) { /* ignore */ }
+}
+
+function changeStore(id) {
+  currentStoreId = id || '';
+  render('home');
+}
+
+function addStore() {
+  // 不依赖浏览器原生 prompt()：原生对话框在部分浏览器/被嵌入场景下会被静默拦截
+  // （返回null、不显示任何UI），表现为"点击没反应"。改用页面内自定义浮层，
+  // 行为完全在我们控制之内，且只会被触发一次（不存在重复绑定导致连续弹窗的问题）。
+  if ($('#storeAddDialog')) return; // 已经开着就不重复创建
+  const overlay = document.createElement('div');
+  overlay.className = 'lightbox';
+  overlay.id = 'storeAddDialog';
+  overlay.innerHTML = `
+    <div class="lightbox-content" style="flex-direction:column;gap:1rem;max-width:360px">
+      <button class="lightbox-close" onclick="this.closest('.lightbox').remove()">✕</button>
+      <h3 style="margin:0">🏪 添加店铺</h3>
+      <input id="storeAddInput" class="form-input" placeholder="例如：老树枝、渥古" maxlength="50">
+      <div style="display:flex;gap:0.6rem;justify-content:flex-end">
+        <button class="btn" onclick="this.closest('.lightbox').remove()">取消</button>
+        <button class="btn btn-primary" onclick="submitNewStore()">确定</button>
+      </div>
+    </div>`;
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+  document.body.appendChild(overlay);
+  const input = $('#storeAddInput');
+  input.focus();
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') submitNewStore();
+    if (e.key === 'Escape') overlay.remove();
+  });
+}
+
+async function submitNewStore() {
+  const input = $('#storeAddInput');
+  const name = input ? input.value.trim() : '';
+  if (!name) { toast('请输入店铺名称', 'error'); return; }
+  const dialog = $('#storeAddDialog');
+  const confirmBtn = dialog ? dialog.querySelector('.btn-primary') : null;
+  if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = '⏳ 添加中...'; }
+  try {
+    const res = await fetch('/api/stores', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name, code: name})});
+    const d = await res.json();
+    if (d.ok) {
+      currentStoreId = d.store.id;
+      if (dialog) dialog.remove();
+      await loadStores();
+      await populateStoreDropdowns();
+      render('home');
+      toast('店铺已添加: ' + esc(d.store.name), 'success');
+    } else {
+      toast('添加失败: ' + (d.error || '未知错误'), 'error');
+      if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '确定'; }
+    }
+  } catch(e) {
+    toast('添加失败: ' + e.message, 'error');
+    if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '确定'; }
+  }
+}
+
+async function populateStoreDropdowns() {
+  try {
+    const d = await api('/api/stores');
+    const opts = d.data.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+    ['spStore','soStore','srStore'].forEach(id => {
+      const el = $('#' + id);
+      if (el) el.innerHTML = '<option value="">请选择店铺</option>' + opts;
+    });
+  } catch(e) { /* ignore */ }
+}
+
+// ── 导航 ──
+function navigate(page) {
+  currentPage = page;
+  currentCat = '';
+  currentPageNum = 1;
+  $$('.topnav-item').forEach(el => el.classList.remove('active'));
+  const item = $(`.topnav-item[data-page="${page}"]`);
+  if (item) item.classList.add('active');
+  render(page);
+}
+
+// ── 渲染分发 ──
+async function render(page) {
+  const main = $('#main');
+  main.innerHTML = '<div class="skeleton"><div class="skeleton-chart"></div></div>';
+  try {
+    let html = '';
+    switch (page) {
+      case 'home': html = await renderHome(); break;
+      case 'catalog': html = await renderCatalog(); break;
+      case 'quotes': html = await renderQuotes(); break;
+      case 'matching': html = await renderMatching(); break;
+      case 'profit': html = await renderProfit(); break;
+      case 'alerts': html = await renderAlerts(); break;
+      case 'import': html = renderImport(); break;
+      case 'guide': html = renderGuide(); break;
+    }
+    main.innerHTML = html;
+    // 后渲染钩子
+    if (page === 'home') drawChart();
+    if (page === 'import') { bindImport(); loadFixedCosts(); }
+    if (page === 'profit') { bindProfitSort(); loadOrders(); }
+  } catch (e) {
+    main.innerHTML = `<div class="error-state"><div class="icon">⚠️</div><h3>加载失败</h3><p>${esc(e.message)}</p><button class="btn btn-primary" onclick="location.reload()">刷新重试</button></div>`;
+    console.error('Render error:', e);
+  }
+}
+
+// ═══════════════════════════════════════
+// 首页
+// ═══════════════════════════════════════
+async function renderHome() {
+  const sid = currentStoreId ? `&store_id=${currentStoreId}` : '';
+  const [stats, trend, daily] = await Promise.all([
+    api(`/api/stats?days=${currentDays}${sid}`),
+    api(`/api/revenue-trend?days=${currentDays}${sid}`),
+    api(`/api/daily-breakdown?days=${currentDays}${sid}`)
+  ]);
+  window._trendData = trend.trends;
+  window._dailyData = daily.data;
+
+  const periodLabel = currentDays === 1 ? '今日' : `近${currentDays}天`;
+  const cards = [
+    { icon:'💰', cls:'primary', val:'¥'+fmt(stats.total_revenue), lbl:periodLabel+'营收' },
+    { icon:'📈', cls:'success', val:'¥'+fmt(stats.total_profit), lbl:periodLabel+'利润' },
+    { icon:'🎯', cls:'info', val:stats.avg_margin+'%', lbl:'平均利润率' },
+    { icon:'📦', cls:'warning', val:fmtInt(stats.products), lbl:'产品总数' },
+    { icon:'📬', cls:'primary', val:fmtInt(stats.orders), lbl:periodLabel+'订单' },
+    { icon:'🏪', cls:'success', val:fmtInt(stats.skus), lbl:'店铺SKU' },
+    { icon:'🔥', cls:'warning', val:fmtInt(stats.high_profit), lbl:'高利润产品' },
+    { icon:'💀', cls:'danger', val:fmtInt(stats.dead_stock), lbl:'死货预警' },
+  ];
+
+  const days = [1, 7, 30, 90];
+
+  // 每日明细表
+  const dailyRows = (window._dailyData || []).slice().reverse().map(d => `
+    <tr>
+      <td>${d.date.slice(5)}</td>
+      <td class="num">&\#165;${fmt(d.revenue)}</td>
+      <td class="num">&\#165;${fmt(d.platform_fee)}</td>
+      <td class="num">&\#165;${fmt(d.shipping)}</td>
+      <td class="num">&\#165;${fmt(d.marketing)}</td>
+      <td class="num">&\#165;${fmt(d.fixed_cost)}</td>
+      <td class="num">&\#165;${fmt(d.return_loss)}</td>
+      <td class="num" style="color:${d.profit>=0?'var(--success)':'var(--danger)'};font-weight:700">&\#165;${fmt(d.profit)}</td>
+    </tr>`).join('');
+
+  return `
+    <div class="page-header">
+      <h2>📊 运营概览</h2>
+      <p>${stats.period_start} ~ ${stats.period_end}</p>
+    </div>
+    <div class="filter-bar" style="margin-bottom:1rem">
+      ${days.map(d => `<span class="filter-btn ${currentDays===d?'active':''}" onclick="changeDays(${d})">${d===1?'今日':'近'+d+'天'}</span>`).join('')}
+      <span class="filter-btn" onclick="customDays()">📅 自定义</span>
+    </div>
+    <div class="stat-grid">${cards.map(c => `
+      <div class="stat-card ${c.cls}">
+        <div class="stat-icon">${c.icon}</div>
+        <div class="stat-value">${c.val}</div>
+        <div class="stat-label">${c.lbl}</div>
+      </div>`).join('')}</div>
+    <div class="section">
+      <div class="section-title">📈 ${periodLabel}营收趋势</div>
+      <div class="chart-wrap"><canvas id="trendChart"></canvas></div>
+    </div>
+    <div class="section">
+      <div class="section-title">📋 每日明细 <span class="badge-count">${daily.data.length} 天</span></div>
+      <div class="table-wrap" style="max-height:400px;overflow-y:auto">
+        <table class="data-table">
+          <thead><tr>
+            <th>日期</th><th>营收</th><th>平台扣点</th><th>运费</th><th>推广费</th><th>固定成本</th><th>退货损失</th><th>纯利</th>
+          </tr></thead>
+          <tbody>${dailyRows || '<tr><td colspan="8" style="text-align:center;color:var(--text2);padding:2rem">暂无数据</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+    <div class="section">
+      <div class="section-title">📂 分类分布 <span class="badge-count">${Object.keys(stats.quote_categories).length} 类</span></div>
+      <div class="filter-bar">${Object.entries(stats.quote_categories).map(([k,v]) =>
+        `<span class="filter-btn" onclick="navigate('quotes');setCat('${esc(k)}')">${esc(k)} · ${v}</span>`
+      ).join('')}</div>
+    </div>`;
+}
+
+function changeDays(days) {
+  currentDays = days;
+  render(currentPage);
+}
+function customDays() {
+  const d = prompt('输入天数（如 14）：', '14');
+  if (d && parseInt(d) > 0) {
+    currentDays = parseInt(d);
+    render(currentPage);
+  }
+}
+
+function drawChart() {
+  const canvas = $('#trendChart');
+  if (!canvas || !window._trendData) return;
+  const data = window._trendData;
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.parentElement.clientWidth;
+  const H = 300;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+
+  const pad = {top:24, right:24, bottom:40, left:72};
+  const pw = W - pad.left - pad.right;
+  const ph = H - pad.top - pad.bottom;
+
+  // 四条线数据
+  const lines = [
+    { key: 'revenue',  label: '营业额',  color: '#3b82f6', width: 2.5, dash: [] },
+    { key: 'platform_fee', label: '扣点', color: '#10b981', width: 2, dash: [6,3] },
+    { key: 'marketing', label: '推广费',  color: '#ef4444', width: 2, dash: [3,3] },
+    { key: 'shipping', label: '运费',  color: '#e8e8f4', width: 2, dash: [] },
+  ];
+
+  // 全局最大值
+  const max = Math.max(
+    ...lines.map(l => Math.max(...data.map(d => d[l.key] || 0), 0)),
+    1
+  ) * 1.15;
+
+  // Grid
+  ctx.strokeStyle = 'rgba(37,37,69,0.6)'; ctx.lineWidth = 1;
+  for (let i=0; i<=4; i++) {
+    const y = pad.top + ph*i/4;
+    ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(W-pad.right, y); ctx.stroke();
+    ctx.fillStyle = '#5a5a80'; ctx.font = '11px -apple-system, sans-serif'; ctx.textAlign = 'right';
+    ctx.fillText('¥'+(max*(4-i)/4).toFixed(0), pad.left-8, y+4);
+  }
+
+  const xStep = pw / (data.length-1);
+
+  // 四条线
+  lines.forEach((line, li) => {
+    ctx.beginPath();
+    let hasData = false;
+    data.forEach((d,i) => {
+      const v = d[line.key] || 0;
+      const x = pad.left + i*xStep;
+      const y = pad.top + ph - (v/max)*ph;
+      if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      if (v>0) hasData = true;
+    });
+    if (!hasData) return;
+
+    ctx.strokeStyle = line.color;
+    ctx.lineWidth = line.width;
+    ctx.setLineDash(line.dash);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 每条线的数据点
+    data.forEach((d,i) => {
+      if (i%3!==0) return;
+      const v = d[line.key] || 0;
+      if (v===0) return;
+      const x = pad.left + i*xStep;
+      const y = pad.top + ph - (v/max)*ph;
+      ctx.beginPath(); ctx.arc(x,y,2.5,0,Math.PI*2);
+      ctx.fillStyle = line.color; ctx.fill();
+      ctx.strokeStyle = '#0a0a14'; ctx.lineWidth = 1.5; ctx.stroke();
+    });
+  });
+
+  // Labels
+  ctx.fillStyle = '#5a5a80'; ctx.font = '10px -apple-system, sans-serif'; ctx.textAlign = 'center';
+  data.forEach((d,i) => {
+    if (i%5===0 || i===data.length-1)
+      ctx.fillText(d.date, pad.left+i*xStep, H-pad.bottom+16);
+  });
+
+  // Legend
+  const lx = pad.left + 8;
+  const ly = pad.top + 6;
+  lines.forEach((line, i) => {
+    const x = lx + i*90;
+    ctx.fillStyle = line.color;
+    ctx.fillRect(x, ly, 14, 4);
+    ctx.fillStyle = '#a0a0c0';
+    ctx.font = '11px -apple-system, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(line.label, x+18, ly+6);
+  });
+}
+
+// ═══════════════════════════════════════
+// 产品图库
+// ═══════════════════════════════════════
+async function renderCatalog() {
+  const [d, suppsRes] = await Promise.all([
+    api('/api/products?per_page=200'),
+    api('/api/suppliers')
+  ]);
+  const supps = suppsRes.data;
+  const cats = [...new Set(d.data.map(p=>p.category))].sort();
+  let items = d.data;
+  if (currentCat) items = items.filter(p=>p.category===currentCat);
+  if (currentSupplier) items = items.filter(p=>p.suppliers&&p.suppliers.includes(currentSupplier));
+
+  return `
+    <div class="page-header"><h2>🖼️ 产品图库</h2><p>${items.length} 款产品</p></div>
+    <div class="filter-bar">
+      <span style="font-size:0.75rem;color:var(--text3);margin-right:0.3rem;align-self:center">类别:</span>
+      <span class="filter-btn ${!currentCat?'active':''}" onclick="setCat('')">全部</span>
+      ${cats.map(c=>`<span class="filter-btn ${currentCat===c?'active':''}" onclick="setCat('${esc(c)}')">${esc(c)}</span>`).join('')}
+    </div>
+    <div class="filter-bar">
+      <span style="font-size:0.75rem;color:var(--text3);margin-right:0.3rem;align-self:center">供应商:</span>
+      <span class="filter-btn ${!currentSupplier?'active':''}" onclick="setSupplier('')">全部</span>
+      ${supps.map(s=>`<span class="filter-btn ${currentSupplier===s.name?'active':''}" onclick="setSupplier('${esc(s.name)}')">${esc(s.name)}</span>`).join('')}
+    </div>
+    ${items.length===0 ? '<div class="empty-state"><div class="icon">📭</div><p>暂无产品</p></div>' :
+    `<div class="product-grid">${items.map(p=>{
+      const img = p.images&&p.images[0]?p.images[0].path:'';
+      const t = thumb(img);
+      return `<div class="product-card" onclick="showDetail(${p.id})">
+        <div class="img-wrap">${img?`<img src="${esc(t)}" loading="lazy" onerror="this.parentElement.innerHTML='<span class=img-fallback>📷</span>'">`:'<span class="img-fallback">📷</span>'}</div>
+        <div class="card-body"><div class="name">${esc(p.name)}</div><div class="meta"><span class="badge badge-info">${esc(p.category)}</span><span>${p.quote_count||0}报价</span></div></div>
+      </div>`;
+    }).join('')}</div>`}`;
+}
+
+async function showDetail(id) {
+  try {
+    const d = await api(`/api/products/${id}`);
+    const img = d.images&&d.images[0]?d.images[0].path:'';
+    const src = fullImg(img);
+    const overlay = document.createElement('div');
+    overlay.className = 'lightbox';
+    overlay.onclick = e => { if(e.target===overlay) overlay.remove(); };
+    overlay.innerHTML = `<div class="lightbox-content">
+      <button class="lightbox-close" onclick="this.closest('.lightbox').remove()">✕</button>
+      <div class="lightbox-img">${img?`<img src="${esc(src)}" onerror="this.style.display='none'">`:'<span style="font-size:4rem;opacity:0.3">📷</span>'}</div>
+      <div class="lightbox-info">
+        <h3>${esc(d.name)}</h3>
+        <div class="lightbox-cat">${esc(d.category)}</div>
+        ${d.quotes.map(q=>`<div class="quote-mini"><span>${esc(q.supplier_name||'未知')}</span><span class="price">¥${fmt(q.unit_price)}</span></div>`).join('')}
+        ${d.skus.length>0?`<div style="margin-top:0.8rem;font-size:0.8rem;color:var(--text2)">关联SKU: ${d.skus.map(s=>esc(s.taobao_title)).join(', ')}</div>`:''}
+      </div></div>`;
+    document.body.appendChild(overlay);
+  } catch(e) { toast('加载失败', 'error'); }
+}
+
+// ═══════════════════════════════════════
+// 供应商报价
+// ═══════════════════════════════════════
+async function renderQuotes() {
+  let url = `/api/quotes?page=${currentPageNum}&per_page=${PER_PAGE}`;
+  if (currentCat) url += '&category='+encodeURIComponent(currentCat);
+  if (currentSupplier) url += '&supplier='+encodeURIComponent(currentSupplier);
+  const [d, suppsRes] = await Promise.all([api(url), api('/api/suppliers')]);
+  const supps = suppsRes.data;
+  const tp = Math.ceil(d.total/PER_PAGE);
+
+  return `
+    <div class="page-header"><h2>📋 供应商报价</h2><p>${d.total} 条报价</p></div>
+    <div class="filter-bar">
+      <span style="font-size:0.75rem;color:var(--text3);margin-right:0.3rem;align-self:center">类别:</span>
+      <span class="filter-btn ${!currentCat?'active':''}" onclick="setCat('')">全部</span>
+      ${['吊灯','落地灯','吸顶灯','台灯','壁灯','楼梯灯'].map(c=>`<span class="filter-btn ${currentCat===c?'active':''}" onclick="setCat('${c}')">${c}</span>`).join('')}
+    </div>
+    <div class="filter-bar">
+      <span style="font-size:0.75rem;color:var(--text3);margin-right:0.3rem;align-self:center">供应商:</span>
+      <span class="filter-btn ${!currentSupplier?'active':''}" onclick="setSupplier('')">全部</span>
+      ${supps.map(s=>`<span class="filter-btn ${currentSupplier===s.name?'active':''}" onclick="setSupplier('${esc(s.name)}')">${esc(s.name)}</span>`).join('')}
+    </div>
+    <div class="table-wrap"><div style="overflow-x:auto"><table style="min-width:1400px">
+      <thead><tr>
+        <th style="width:56px">图片</th>
+        <th>产品名称</th>
+        <th>货号</th>
+        <th>供应商</th>
+        <th>规格</th>
+        <th>尺寸</th>
+        <th>包装尺寸</th>
+        <th>材质</th>
+        <th>颜色</th>
+        <th>风格</th>
+        <th>功率</th>
+        <th>重量</th>
+        <th style="width:90px">报价</th>
+        <th>起订量</th>
+        <th>库存</th>
+        <th>货期</th>
+        <th style="width:70px">分类</th>
+      </tr></thead>
+      <tbody>${d.data.map(r=>`
+        <tr class="quote-row" ${r.images&&r.images[0]?`style="--thumb-url:url('${esc(thumb(r.images[0].path))}')"`:''}>
+          <td class="img-cell">${r.images&&r.images[0]?`<img src="${esc(thumb(r.images[0].path))}" onclick="event.stopPropagation();zoomImg('${esc(r.images[0].path)}')" loading="lazy" onerror="this.style.display='none'">`:'—'}</td>
+          <td><strong>${esc(r.product_name)}</strong></td>
+          <td style="font-size:0.8rem;color:var(--text2)">${esc(r.product_code||'—')}</td>
+          <td>${esc(r.supplier_name||'—')}</td>
+          <td>${esc(r.spec||'—')}</td>
+          <td>${esc(r.dimensions||'—')}</td>
+          <td>${esc(r.packing_dimensions||'—')}</td>
+          <td>${esc(r.material||'—')}</td>
+          <td>${esc(r.color||'—')}</td>
+          <td>${esc(r.style||'—')}</td>
+          <td>${esc(r.wattage||'—')}</td>
+          <td>${esc(r.weight||'—')}</td>
+          <td class="number positive">¥${fmt(r.unit_price)}</td>
+          <td class="number">${r.min_qty||1}</td>
+          <td class="number">${r.stock_available||'—'}</td>
+          <td class="number">${r.lead_time_days?r.lead_time_days+'天':'—'}</td>
+          <td><span class="badge badge-neutral">${esc(r.category)}</span></td>
+        </tr>`).join('')}</tbody>
+    </table></div></div>
+    ${paginate(d.total, PER_PAGE, currentPageNum)}`;
+}
+
+function zoomImg(path) {
+  const overlay = document.createElement('div');
+  overlay.className = 'lightbox';
+  overlay.onclick = e => { if(e.target===overlay) overlay.remove(); };
+  overlay.innerHTML = `<div class="lightbox-content" style="display:block;text-align:center">
+    <button class="lightbox-close" onclick="this.closest('.lightbox').remove()">✕</button>
+    <img src="${esc(fullImg(path))}" style="max-width:85vw;max-height:80vh;border-radius:8px" onerror="this.style.display='none'">
+  </div>`;
+  document.body.appendChild(overlay);
+}
+
+// ═══════════════════════════════════════
+// 智能匹配
+// ═══════════════════════════════════════
+async function renderMatching() {
+  const [d, pending] = await Promise.all([
+    api('/api/products?per_page=200'),
+    api('/api/match/pending'),
+  ]);
+  const matched = d.data.filter(p=>p.sku_count>0);
+  const unmatched = d.data.filter(p=>p.sku_count===0);
+
+  const pendingRows = (pending.data || []).map(p => `
+    <tr>
+      <td>${esc(p.source_name)}</td>
+      <td>→ ${esc(p.target_product_name)}</td>
+      <td><span class="badge ${p.confidence>=0.7?'badge-warning':'badge-neutral'}">${(p.confidence*100).toFixed(0)}%</span></td>
+      <td>${p.source_type==='supplier_quote'?'供应商报价':'店铺SKU'}</td>
+      <td>
+        <button class="btn btn-sm btn-primary" onclick="confirmMatch('${p.source_type}',${p.source_id},${p.target_product_id})">✅ 确认</button>
+        <button class="btn btn-sm" onclick="rejectMatch('${p.source_type}',${p.source_id})">❌ 拒绝</button>
+      </td>
+    </tr>`).join('');
+
+  return `
+    <div class="page-header"><h2>🔗 智能匹配</h2><p>产品与店铺SKU关联状态</p></div>
+    <div class="filter-bar" style="margin-bottom:1rem;align-items:center">
+      <button class="btn btn-primary" onclick="runMatch()">🚀 一键执行匹配</button>
+      <span id="matchRunResult" style="margin-left:0.8rem;color:var(--text2);font-size:0.85rem"></span>
+    </div>
+    <div class="alert-grid">
+      <div class="alert-stat success"><div class="val">${matched.length}</div><div class="lbl">✅ 已匹配产品</div></div>
+      <div class="alert-stat warning"><div class="val">${unmatched.length}</div><div class="lbl">⚠️ 待匹配产品</div></div>
+      <div class="alert-stat info"><div class="val">${d.data.length}</div><div class="lbl">📦 总产品数</div></div>
+      <div class="alert-stat ${pending.total>0?'warning':'success'}"><div class="val">${pending.total}</div><div class="lbl">⏳ 待人工审核</div></div>
+    </div>
+    ${pending.total>0?`
+    <div class="section" style="margin-bottom:1rem">
+      <div class="section-title">⏳ 待人工审核 <span style="font-size:0.75rem;color:var(--text2);margin-left:0.5rem">中等置信度，需人工判断是否同一产品</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>来源</th><th>候选产品</th><th>置信度</th><th>类型</th><th>操作</th></tr></thead>
+        <tbody>${pendingRows}</tbody>
+      </table></div>
+    </div>`:''}
+    <div class="section">
+      <div class="section-title">✅ 已匹配产品</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>产品</th><th>分类</th><th>SKU数</th><th>报价数</th></tr></thead>
+        <tbody>${matched.slice(0,30).map(p=>`
+          <tr style="cursor:pointer" onclick="showDetail(${p.id})">
+            <td><strong>${esc(p.name)}</strong></td>
+            <td><span class="badge badge-info">${esc(p.category)}</span></td>
+            <td>${p.sku_count}</td>
+            <td>${p.quote_count}</td>
+          </tr>`).join('')}</tbody>
+      </table></div>
+    </div>
+    ${unmatched.length>0?`
+    <div class="section">
+      <div class="section-title">⚠️ 待匹配产品</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>产品</th><th>分类</th><th>报价数</th></tr></thead>
+        <tbody>${unmatched.slice(0,20).map(p=>`
+          <tr><td>${esc(p.name)}</td><td><span class="badge badge-neutral">${esc(p.category)}</span></td><td>${p.quote_count}</td></tr>
+        `).join('')}</tbody>
+      </table></div>
+    </div>`:''}`;
+}
+
+async function runMatch() {
+  const r = $('#matchRunResult');
+  if (r) r.textContent = '⏳ 执行中...';
+  try {
+    const res = await fetch('/api/match/run', {method:'POST'});
+    const d = await res.json();
+    if (!d.ok) throw new Error(d.error || '执行失败');
+    toast(`✅ 处理报价${d.quotes_processed}个，新匹配SKU${d.skus_matched}个，待审核${d.pending_review}个`, 'success');
+    render('matching');
+  } catch(e) {
+    if (r) r.textContent = '';
+    toast('❌ 执行失败: ' + e.message, 'error');
+  }
+}
+
+async function confirmMatch(sourceType, sourceId, productId) {
+  try {
+    const res = await fetch('/api/match/confirm', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({source_type: sourceType, source_id: sourceId, product_id: productId}),
+    });
+    const d = await res.json();
+    if (!d.ok) throw new Error(d.error || '确认失败');
+    toast('✅ 已确认匹配', 'success');
+    render('matching');
+  } catch(e) {
+    toast('❌ ' + e.message, 'error');
+  }
+}
+
+async function rejectMatch(sourceType, sourceId) {
+  try {
+    const res = await fetch('/api/match/reject', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({source_type: sourceType, source_id: sourceId}),
+    });
+    const d = await res.json();
+    if (!d.ok) throw new Error(d.error || '拒绝失败');
+    toast('✅ 已拒绝，' + (sourceType==='supplier_quote' ? '已新建产品' : '已标记孤立'), 'success');
+    render('matching');
+  } catch(e) {
+    toast('❌ ' + e.message, 'error');
+  }
+}
+
+// ═══════════════════════════════════════
+// 利润核算
+// ═══════════════════════════════════════
+async function renderProfit() {
+  const sid = currentStoreId ? '&store_id=' + currentStoreId : '';
+  const sidQ = currentStoreId ? '?store_id=' + currentStoreId : '';
+  const [summary, detail, daily, costSettings, marketing] = await Promise.all([
+    api(`/api/profit?days=${currentDays}` + sid),
+    api(`/api/profit/detail?days=${currentDays}&sort=${currentSort}&page=${currentPageNum}&per_page=${PER_PAGE}`),
+    api(`/api/daily-breakdown?days=${currentDays}${sid}`),
+    api(`/api/cost-settings${sidQ}`),
+    api(`/api/marketing-costs?days=${currentDays}${sid}`),
+  ]);
+  window._profitDaily = daily.data;
+  const periodLabel = currentDays === 1 ? '今日' : `近${currentDays}天`;
+  const days = [1, 7, 30, 90];
+  const overhead = summary.store_overhead || {};
+
+  // 每日明细表
+  const dailyRows = (daily.data || []).slice().reverse().map(d => `
+    <tr>
+      <td style="font-weight:500">${d.date.slice(5)}</td>
+      <td class="num">¥${fmt(d.revenue)}</td>
+      <td class="num">¥${fmt(d.purchase_cost)}</td>
+      <td class="num">¥${fmt(d.platform_fee)}</td>
+      <td class="num">¥${fmt(d.shipping)}</td>
+      <td class="num">¥${fmt(d.tax_cost)}</td>
+      <td class="num">¥${fmt(d.marketing)}</td>
+      <td class="num">¥${fmt(d.fixed_cost)}</td>
+      <td class="num" style="color:var(--danger)">¥${fmt(d.return_loss)}</td>
+      <td class="num" style="color:${d.profit>=0?'var(--success)':'var(--danger)'};font-weight:700">¥${fmt(d.profit)}</td>
+    </tr>`).join('');
+
+  // 推广费最近记录
+  const marketingRows = (marketing.data || []).slice(0, 10).map(m => `
+    <tr><td>${esc(m.date||'—')}</td><td>${esc(m.channel||'—')}</td><td class="num">¥${fmt(m.amount)}</td></tr>
+  `).join('');
+
+  return `
+    <div class="page-header"><h2>💰 利润核算</h2><p>${summary.sku_count} 个活跃SKU · ${periodLabel}</p></div>
+    <div class="filter-bar" style="margin-bottom:1rem">
+      ${days.map(d => `<span class="filter-btn ${currentDays===d?'active':''}" onclick="changeDays(${d})">${d===1?'今日':'近'+d+'天'}</span>`).join('')}
+      <span class="filter-btn" onclick="customDays()">📅 自定义</span>
+    </div>
+    <div class="stat-grid">
+      <div class="stat-card primary"><div class="stat-icon">💰</div><div class="stat-value">¥${fmt(summary.total_revenue)}</div><div class="stat-label">总营收</div></div>
+      <div class="stat-card success"><div class="stat-icon">📈</div><div class="stat-value">¥${fmt(summary.total_profit)}</div><div class="stat-label">总利润</div></div>
+      <div class="stat-card info"><div class="stat-icon">🎯</div><div class="stat-value">${summary.avg_margin}%</div><div class="stat-label">平均利润率</div></div>
+      <div class="stat-card warning"><div class="stat-icon">📦</div><div class="stat-value">${summary.sku_count}</div><div class="stat-label">活跃SKU</div></div>
+    </div>
+
+    <!-- 支出明细（可编辑） -->
+    <div class="section" style="margin-bottom:1rem">
+      <div class="section-title">💸 固定开支 <span style="font-size:0.75rem;color:var(--text2);margin-left:0.5rem">每月，直接修改保存</span></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:0.8rem">
+        <div class="form-group"><label>👷 人工</label><input type="number" class="form-input expense-input" data-key="人工" value="${summary.fixed_costs?.labor||0}" step="0.01" onchange="saveExpense('人工',this.value)"></div>
+        <div class="form-group"><label>🏠 场租</label><input type="number" class="form-input expense-input" data-key="场租" value="${summary.fixed_costs?.rent||0}" step="0.01" onchange="saveExpense('场租',this.value)"></div>
+        <div class="form-group"><label>💡 水电</label><input type="number" class="form-input expense-input" data-key="水电" value="${summary.fixed_costs?.utilities||0}" step="0.01" onchange="saveExpense('水电',this.value)"></div>
+        <div class="form-group"><label>📦 其他</label><input type="number" class="form-input expense-input" data-key="其他" value="${summary.fixed_costs?.other||0}" step="0.01" onchange="saveExpense('其他',this.value)"></div>
+        <div class="form-group"><label>↩️ 退货损失</label><input type="text" class="form-input" value="¥${fmt(summary.return_loss||0)}" readonly style="color:var(--danger)"></div>
+        <div class="form-group"><label>💵 退款</label><input type="text" class="form-input" value="¥${fmt(summary.total_refunds||0)}" readonly></div>
+      </div>
+      <div id="expenseResult" style="margin-top:0.5rem;display:none"></div>
+    </div>
+
+    <!-- 推广费 -->
+    <div class="section" style="margin-bottom:1rem">
+      <div class="section-title">📣 推广费 <span style="font-size:0.75rem;color:var(--text2);margin-left:0.5rem">按日期+渠道记录</span></div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:0.8rem;align-items:end">
+        <div class="form-group"><label>日期</label><input type="date" class="form-input" id="mcDate" value="${new Date().toISOString().slice(0,10)}"></div>
+        <div class="form-group"><label>渠道</label><input type="text" class="form-input" id="mcChannel" placeholder="直通车/超推/..."></div>
+        <div class="form-group"><label>金额</label><input type="number" class="form-input" id="mcAmount" step="0.01" min="0" placeholder="0.00"></div>
+        <button class="btn btn-primary" onclick="saveMarketingCost()">➕ 添加</button>
+      </div>
+      <div id="marketingResult" style="margin-top:0.5rem;display:none"></div>
+      <div class="table-wrap" style="margin-top:0.8rem;max-height:200px;overflow-y:auto">
+        <table class="data-table">
+          <thead><tr><th>日期</th><th>渠道</th><th>金额</th></tr></thead>
+          <tbody>${marketingRows || '<tr><td colspan="3" style="text-align:center;color:var(--text2);padding:1rem">暂无推广费记录</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 成本设置 -->
+    <div class="section" style="margin-bottom:1rem">
+      <div class="section-title">⚙️ 成本设置</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:0.8rem;align-items:end">
+        <div class="form-group"><label>🧾 税率 (%)</label><input type="number" class="form-input" id="csTaxRate" value="${(costSettings.tax_rate*100).toFixed(2)}" step="0.01" min="0"></div>
+        <div class="form-group"><label>📐 速算店铺开支比例 (%)</label><input type="number" class="form-input" id="csEstimateRate" value="${(costSettings.estimate_overhead_rate*100).toFixed(1)}" step="0.1" min="0"></div>
+        <div class="form-group" style="display:flex;align-items:center;gap:0.5rem">
+          <input type="checkbox" id="csUseEstimate" ${costSettings.use_estimate_mode?'checked':''} style="width:18px;height:18px">
+          <label for="csUseEstimate" style="margin:0">启用速算模式</label>
+        </div>
+        <button class="btn btn-primary" onclick="saveCostSettings()">💾 保存</button>
+      </div>
+      <p style="font-size:0.8rem;color:var(--text2);margin-top:0.5rem">
+        当前店铺开支：<strong>${overhead.is_estimated ? '速算模式' : '精确计算'}</strong>，
+        实际占销售额 <strong>${overhead.actual_rate||0}%</strong>
+        ${overhead.is_estimated ? '' : `（预设速算比例 ${overhead.configured_estimate_rate||0}% 仅供参考对比）`}
+      </p>
+      <div id="costSettingsResult" style="margin-top:0.5rem;display:none"></div>
+    </div>
+
+    <!-- 每日明细 -->
+    <div class="section" style="margin-bottom:1rem">
+      <div class="section-title">📋 每日收支明细 <span class="badge-count">${daily.data.length} 天</span></div>
+      <div class="table-wrap" style="max-height:400px;overflow-y:auto">
+        <table class="data-table">
+          <thead><tr>
+            <th>日期</th><th>营收</th><th>采购成本</th><th>平台扣点</th><th>运费</th><th>税务成本</th><th>推广费</th><th>固定成本</th><th>退货损失</th><th>纯利</th>
+          </tr></thead>
+          <tbody>${dailyRows || '<tr><td colspan="10" style="text-align:center;color:var(--text2);padding:2rem">暂无数据</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 订单列表 -->
+    <div class="section" style="margin-bottom:1rem">
+      <div class="section-title">📋 订单明细</div>
+      <div class="table-wrap"><div style="overflow-x:auto"><table>
+        <thead><tr><th>订单号</th><th>产品</th><th>数量</th><th>单价</th><th>实付</th><th>扣点</th><th>运费</th><th>日期</th></tr></thead>
+        <tbody id="orderTableBody"></tbody>
+      </table></div></div>
+      <div id="orderPager" style="margin-top:0.5rem;text-align:center"></div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">🔥 利润 TOP 10</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>#</th><th>产品</th><th>营收</th><th>利润</th><th>利润率</th></tr></thead>
+        <tbody>${summary.top_profit.map((a,i)=>`
+          <tr><td>${i+1}</td><td>${esc(a.name)}</td><td class="number">¥${fmt(a.revenue)}</td><td class="number positive">¥${fmt(a.profit)}</td><td><span class="badge badge-success">${a.margin}%</span></td></tr>
+        `).join('')}</tbody>
+      </table></div>
+    </div>
+    <div class="section">
+      <div class="section-title">📊 全部利润明细</div>
+      <div class="filter-bar">
+        <span class="filter-btn ${currentSort==='margin'?'active':''}" data-sort="margin">按利润率</span>
+        <span class="filter-btn ${currentSort==='revenue'?'active':''}" data-sort="revenue">按营收</span>
+        <span class="filter-btn ${currentSort==='profit'?'active':''}" data-sort="profit">按利润</span>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>产品</th><th>营收</th><th>采购</th><th>光源</th><th>税务</th><th>营销</th><th>利润</th><th>利润率</th></tr></thead>
+        <tbody>${detail.data.map(a=>`
+          <tr><td>${esc(a.name)}</td><td class="number">¥${fmt(a.revenue)}</td><td class="number">¥${fmt(a.purchase_cost)}</td><td class="number">¥${fmt(a.light_source_cost)}</td><td class="number">¥${fmt(a.tax_cost)}</td><td class="number">¥${fmt(a.marketing_share)}</td><td class="number positive">¥${fmt(a.profit)}</td><td><span class="badge ${a.margin>=30?'badge-success':a.margin>=0?'badge-warning':'badge-danger'}">${a.margin}%</span></td></tr>
+        `).join('')}</tbody>
+      </table></div>
+      ${paginate(detail.total, PER_PAGE, currentPageNum)}
+    </div>`;
+}
+
+function bindProfitSort() {
+  $$('.filter-btn[data-sort]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      currentSort = btn.dataset.sort;
+      currentPageNum = 1;
+      render('profit');
+    });
+  });
+}
+
+async function saveExpense(key, value) {
+  const r = $('#expenseResult');
+  try {
+    const body = {type:key, amount:parseFloat(value)||0};
+    if (currentStoreId) body.store_id = currentStoreId;
+    await fetch('/api/fixed-costs', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    r.style.display = 'block';
+    r.innerHTML = '<div class="result-ok">✅ '+key+' 已保存</div>';
+    setTimeout(() => r.style.display = 'none', 2000);
+  } catch(e) {
+    r.innerHTML = '<div class="result-err">❌ 保存失败</div>';
+  }
+}
+
+async function saveMarketingCost() {
+  const r = $('#marketingResult');
+  const amount = parseFloat($('#mcAmount')?.value || 0);
+  if (!amount) { toast('请填写推广费金额', 'error'); return; }
+  try {
+    const body = {
+      date: $('#mcDate')?.value || null,
+      channel: $('#mcChannel')?.value || '其他',
+      amount,
+    };
+    if (currentStoreId) body.store_id = currentStoreId;
+    await fetch('/api/marketing-costs', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    r.style.display = 'block';
+    r.innerHTML = '<div class="result-ok">✅ 推广费已添加</div>';
+    setTimeout(() => render('profit'), 600);
+  } catch(e) {
+    r.style.display = 'block';
+    r.innerHTML = '<div class="result-err">❌ 保存失败</div>';
+  }
+}
+
+async function saveCostSettings() {
+  const r = $('#costSettingsResult');
+  try {
+    const body = {
+      tax_rate: (parseFloat($('#csTaxRate')?.value || 0)) / 100,
+      estimate_overhead_rate: (parseFloat($('#csEstimateRate')?.value || 20)) / 100,
+      use_estimate_mode: !!$('#csUseEstimate')?.checked,
+    };
+    if (currentStoreId) body.store_id = currentStoreId;
+    await fetch('/api/cost-settings', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    r.style.display = 'block';
+    r.innerHTML = '<div class="result-ok">✅ 成本设置已保存</div>';
+    setTimeout(() => render('profit'), 600);
+  } catch(e) {
+    r.style.display = 'block';
+    r.innerHTML = '<div class="result-err">❌ 保存失败</div>';
+  }
+}
+
+let orderPage = 1;
+async function loadOrders(page = 1) {
+  orderPage = page;
+  try {
+    const d = await api(`/api/orders?days=${currentDays}&page=${page}&per_page=20${currentStoreId?'&store_id='+currentStoreId:''}`);
+    const tbody = $('#orderTableBody');
+    if (!tbody) return;
+    if (d.data.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text2);padding:2rem">暂无订单数据，请先导入店铺订单</td></tr>';
+      return;
+    }
+    tbody.innerHTML = d.data.map(o => `
+      <tr>
+        <td style="font-size:0.8rem;color:var(--text2)">${esc(o.order_no||'—')}</td>
+        <td><strong>${esc(o.product_name||'—')}</strong></td>
+        <td class="number">${o.quantity}</td>
+        <td class="number">¥${fmt(o.unit_price)}</td>
+        <td class="number positive">¥${fmt(o.buyer_paid)}</td>
+        <td class="number">¥${fmt(o.platform_fee)}</td>
+        <td class="number">¥${fmt(o.shipping_cost)}</td>
+        <td style="font-size:0.8rem">${esc(o.order_date?.slice(0,10)||'—')}</td>
+      </tr>
+    `).join('');
+
+    const pager = $('#orderPager');
+    if (pager) {
+      const totalPages = Math.ceil(d.total / 20);
+      pager.innerHTML = totalPages <= 1 ? '' :
+        Array.from({length:totalPages}, (_,i) => `<span class="page-btn ${i+1===page?'active':''}" onclick="loadOrders(${i+1})">${i+1}</span>`).join('');
+    }
+  } catch(e) { /* ignore */ }
+}
+
+// ═══════════════════════════════════════
+// 预警中心
+// ═══════════════════════════════════════
+async function renderAlerts() {
+  const d = await api('/api/alerts');
+  const ma = d.margin_alerts;
+  const da = d.dead_stock_alerts;
+
+  return `
+    <div class="page-header"><h2>⚠️ 预警中心</h2><p>实时监控利润与库存风险</p></div>
+    <div class="alert-grid">
+      <div class="alert-stat danger"><div class="val">${ma.loss_count}</div><div class="lbl">🚨 亏损产品</div></div>
+      <div class="alert-stat warning"><div class="val">${ma.low_count}</div><div class="lbl">⚠️ 低利润产品</div></div>
+      <div class="alert-stat success"><div class="val">${ma.high_count}</div><div class="lbl">🔥 高利润产品</div></div>
+      <div class="alert-stat info"><div class="val">${da.count}</div><div class="lbl">💀 死货预警</div></div>
+    </div>
+    ${ma.loss.length>0?`
+    <div class="section"><div class="section-title">🚨 亏损产品</div>
+    <div class="table-wrap"><table><thead><tr><th>产品</th><th>利润率</th><th>建议</th></tr></thead>
+    <tbody>${ma.loss.map(a=>`<tr><td>${esc(a.name)}</td><td class="number negative">${a.margin}%</td><td>${esc(a.suggestion)}</td></tr>`).join('')}</tbody></table></div></div>`:''}
+    ${ma.low.length>0?`
+    <div class="section"><div class="section-title">⚠️ 低利润产品</div>
+    <div class="table-wrap"><table><thead><tr><th>产品</th><th>利润率</th><th>建议</th></tr></thead>
+    <tbody>${ma.low.slice(0,10).map(a=>`<tr><td>${esc(a.name)}</td><td class="number">${a.margin}%</td><td>${esc(a.suggestion)}</td></tr>`).join('')}</tbody></table></div></div>`:''}
+    ${ma.high.length>0?`
+    <div class="section"><div class="section-title">🔥 高利润产品（建议加大推广）</div>
+    <div class="table-wrap"><table><thead><tr><th>产品</th><th>利润率</th><th>建议</th></tr></thead>
+    <tbody>${ma.high.slice(0,10).map(a=>`<tr><td>${esc(a.name)}</td><td class="number positive">${a.margin}%</td><td>${esc(a.suggestion)}</td></tr>`).join('')}</tbody></table></div></div>`:''}
+    <div class="section"><div class="section-title">💀 死货预警</div>
+    <div class="table-wrap"><table><thead><tr><th>产品</th><th>库存</th><th>库存天数</th><th>月销</th><th>建议</th></tr></thead>
+    <tbody>${da.items.slice(0,20).map(a=>`<tr><td>${esc(a.name)}</td><td class="number">${a.stock}</td><td class="number">${a.days}天</td><td class="number">${a.monthly_sales}件</td><td>${esc(a.suggestion)}</td></tr>`).join('')}</tbody></table></div></div>`;
+}
+
+// ═══════════════════════════════════════
+// 数据导入
+// ═══════════════════════════════════════
+function renderImport() {
+  return `
+    <div class="page-header"><h2>📥 数据导入</h2><p>四个独立数据通道，每条通道可选店铺</p></div>
+
+    <!-- 通道1：供应商报价（全局共享） -->
+    <div class="card" style="margin-bottom:1.5rem;border-left:3px solid var(--primary)">
+      <div class="card-badge" style="display:inline-block;background:var(--primary);color:#fff;padding:0.15rem 0.6rem;border-radius:4px;font-size:0.7rem;margin-bottom:0.5rem">通道 1 · 全局共享</div>
+      <h3 style="margin-bottom:0.3rem">🏭 供应商报价</h3>
+      <p style="color:var(--text2);font-size:0.85rem;margin-bottom:1rem">上传供应商 Excel 报价表，自动解析产品、价格和图片（所有店铺共享）</p>
+      <form id="supplierForm">
+        <div class="form-group"><label>供应商名称</label><input type="text" name="name" class="form-input" placeholder="例如：捷觅照明" required></div>
+        <div class="form-group"><label>供应商代号</label><input type="text" name="code" class="form-input" placeholder="例如：JM" required maxlength="10"></div>
+        <div class="form-group"><label>Excel 报价表</label><input type="file" name="file" class="form-input" accept=".xlsx,.xls" required></div>
+        <button type="submit" class="btn btn-primary">📤 上传并导入</button>
+      </form>
+      <div id="supplierResult" style="margin-top:1rem;display:none"></div>
+    </div>
+
+    <!-- 通道2：店铺产品 -->
+    <div class="card" style="margin-bottom:1.5rem;border-left:3px solid var(--success)">
+      <div class="card-badge" style="display:inline-block;background:var(--success);color:#fff;padding:0.15rem 0.6rem;border-radius:4px;font-size:0.7rem;margin-bottom:0.5rem">通道 2</div>
+      <h3 style="margin-bottom:0.3rem">🛒 店铺产品</h3>
+      <p style="color:var(--text2);font-size:0.85rem;margin-bottom:1rem">从淘宝千牛导出店铺产品 CSV，导入 SKU 和库存数据</p>
+      <form id="storeProductForm">
+        <div class="form-group"><label>🏪 选择店铺</label><select name="store_id" class="form-input" id="spStore"><option value="">请选择店铺</option></select></div>
+        <div class="form-group"><label>千牛产品 CSV 文件</label><input type="file" name="file" class="form-input" accept=".csv"></div>
+        <button type="submit" class="btn btn-primary" style="background:var(--success)">📤 上传产品</button>
+      </form>
+      <div id="storeProductResult" style="margin-top:1rem;display:none"></div>
+      <p style="color:var(--warning);font-size:0.75rem;margin-top:0.5rem">💡 千牛 → 商品管理 → 导出CSV → 选择"出售中"商品</p>
+    </div>
+
+    <!-- 通道3：当日订单 -->
+    <div class="card" style="margin-bottom:1.5rem;border-left:3px solid var(--warning)">
+      <div class="card-badge" style="display:inline-block;background:var(--warning);color:#000;padding:0.15rem 0.6rem;border-radius:4px;font-size:0.7rem;margin-bottom:0.5rem">通道 3</div>
+      <h3 style="margin-bottom:0.3rem">📦 当日订单</h3>
+      <p style="color:var(--text2);font-size:0.85rem;margin-bottom:1rem">从千牛导出当日订单 CSV，导入销售数据用于利润核算</p>
+      <form id="storeOrderForm">
+        <div class="form-group"><label>🏪 选择店铺</label><select name="store_id" class="form-input" id="soStore"><option value="">请选择店铺</option></select></div>
+        <div class="form-group"><label>千牛订单 CSV 文件</label><input type="file" name="file" class="form-input" accept=".csv"></div>
+        <button type="submit" class="btn btn-primary" style="background:var(--warning)">📤 上传订单</button>
+      </form>
+      <div id="storeOrderResult" style="margin-top:1rem;display:none"></div>
+      <p style="color:var(--text2);font-size:0.75rem;margin-top:0.5rem">💡 千牛 → 交易管理 → 导出订单 → 选当天时间范围导出</p>
+    </div>
+
+    <!-- 通道4：当日退货 -->
+    <div class="card" style="margin-bottom:1.5rem;border-left:3px solid var(--danger)">
+      <div class="card-badge" style="display:inline-block;background:var(--danger);color:#fff;padding:0.15rem 0.6rem;border-radius:4px;font-size:0.7rem;margin-bottom:0.5rem">通道 4</div>
+      <h3 style="margin-bottom:0.3rem">↩️ 当日退货</h3>
+      <p style="color:var(--text2);font-size:0.85rem;margin-bottom:1rem">从千牛导出退货/退款 CSV，导入退货损失数据</p>
+      <form id="storeReturnForm">
+        <div class="form-group"><label>🏪 选择店铺</label><select name="store_id" class="form-input" id="srStore"><option value="">请选择店铺</option></select></div>
+        <div class="form-group"><label>千牛退货 CSV 文件</label><input type="file" name="file" class="form-input" accept=".csv"></div>
+        <button type="submit" class="btn btn-primary" style="background:var(--danger)">📤 上传退货</button>
+      </form>
+      <div id="storeReturnResult" style="margin-top:1rem;display:none"></div>
+      <p style="color:var(--text2);font-size:0.75rem;margin-top:0.5rem">💡 千牛 → 售后管理 → 导出退款/退货记录</p>
+    </div>
+
+    <!-- 固定成本 -->
+    <div class="card" style="border-left:3px solid var(--text3)">
+      <div class="card-badge" style="display:inline-block;background:var(--text3);color:#000;padding:0.15rem 0.6rem;border-radius:4px;font-size:0.7rem;margin-bottom:0.5rem">⚙️ 设置</div>
+      <h3 style="margin-bottom:0.3rem">💸 固定成本</h3>
+      <p style="color:var(--text2);font-size:0.85rem;margin-bottom:1rem">人工、场租、其他固定支出（按月分摊，按店铺独立）</p>
+      <div id="fixedCostForm" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:1rem">
+        <div class="form-group"><label>💰 人工成本</label><input type="number" id="fcLabor" class="form-input" placeholder="月/元" step="0.01" min="0"></div>
+        <div class="form-group"><label>🏠 场租</label><input type="number" id="fcRent" class="form-input" placeholder="月/元" step="0.01" min="0"></div>
+        <div class="form-group"><label>📦 其他</label><input type="number" id="fcOther" class="form-input" placeholder="月/元" step="0.01" min="0"></div>
+      </div>
+      <button class="btn btn-primary" style="margin-top:0.8rem" onclick="saveFixedCosts()">💾 保存</button>
+      <div id="fixedCostResult" style="margin-top:0.5rem;display:none"></div>
+    </div>`;
+}
+
+// ═══════════════════════════════════════
+// 使用教程（静态内容）
+// ═══════════════════════════════════════
+function renderGuide() {
+  const step = (n, title, body) => `
+    <div class="card" style="margin-bottom:1rem">
+      <h3 style="margin:0 0 0.5rem"><span style="display:inline-block;width:1.6rem;height:1.6rem;line-height:1.6rem;text-align:center;background:var(--primary);color:#fff;border-radius:50%;font-size:0.85rem;margin-right:0.5rem">${n}</span>${title}</h3>
+      <div style="color:var(--text2);font-size:0.9rem;line-height:1.7">${body}</div>
+    </div>`;
+
+  return `
+    <div class="page-header"><h2>📖 使用教程</h2><p>从零开始：建店铺 → 导入数据 → 撞单匹配 → 看利润。照着做即可。</p></div>
+
+    <div class="card" style="margin-bottom:1.5rem;border-left:3px solid var(--primary);background:var(--bg2)">
+      <strong>⏱️ 一句话流程</strong>
+      <p style="color:var(--text2);font-size:0.88rem;margin:0.5rem 0 0;line-height:1.8">
+        新建店铺 → 导入供应商报价（全局，一次）→ 选店铺导入店铺产品 → 选店铺导入订单 / 退货
+        → 匹配页「一键执行匹配」→ 人工审核确认 → 利润页配成本 → 看利润 / 预警
+      </p>
+    </div>
+
+    ${step(1, '先建店铺（必做第一步）', `
+      系统是<b>多店铺隔离</b>架构，所有产品 / 订单 / 退货导入时都必须先选定店铺。<br>
+      操作：点顶部左侧店铺选择器右边的 <b>＋</b> 号 → 浮层里填店铺名 → 回车确定 → 自动选中。<br>
+      <span style="color:var(--warning)">注意：顶部「全部店铺」是跨店汇总视图，只用来看总览，<b>不能用来导入</b>。</span>`)}
+
+    ${step(2, '导入供应商报价（通道1 · 全局共享）', `
+      到 <b>📥 导入</b> 页第一个卡片，上传供应商 Excel 报价表，自动解析产品、价格、图片，<b>所有店铺共享</b>。<br>
+      填供应商名称 + 代号（如 JM）→ 选 Excel → 上传。<br>
+      <span style="color:var(--warning)">报价若<b>不含光源</b>，系统会标记，但光源单价需你之后到 <b>📋 报价</b> 页手动补填，否则利润会被高估。</span>`)}
+
+    ${step(3, '导入店铺产品（通道2 · 选店铺）', `
+      千牛后台 → 商品管理 → 导出 CSV（选「出售中」）。<br>
+      在通道2先选店铺（强制，不选会报错）→ 选 CSV → 上传。这步导入店铺 SKU，还没和报价关联（等第5步匹配）。`)}
+
+    ${step(4, '导入订单 / 退货（通道3、4 · 选店铺）', `
+      千牛 → 交易管理 / 售后管理 → 导出 CSV → 选店铺 → 上传。<br>
+      订单按订单号去重，<b>可重复导入不会重复</b>。「实付款」即真实成交额（已含折扣满减），无需额外处理优惠。`)}
+
+    ${step(5, '撞单匹配（最关键、需人工介入）', `
+      到 <b>🔗 匹配</b> 页点 <b>🚀 一键执行匹配</b>。系统用图片相似度（70%）+ 标题文字（30%）综合打分：<br>
+      • 高置信度 → 自动确认<br>
+      • 中等置信度 → 进入「待人工审核」列表，你逐条 <b>✅ 确认</b> 或 <b>❌ 拒绝</b><br>
+      • 低置信度 → 留在未匹配<br>
+      <span style="color:var(--warning)">当前限制：只给单一最佳候选（无备选2/3）；不按灯头数 / 直径等规格精确区分到具体 SKU，请核对图片和标题规格是否真一致再确认。</span>`)}
+
+    ${step(6, '配置成本（影响利润准确度）', `
+      到 <b>💰 利润</b> 页：<br>
+      • <b>税率</b>：按营收比例计提税务成本<br>
+      • <b>速算店铺开支比例</b> + <b>启用速算模式</b>：建议<b>不勾选</b>，用订单真实平台扣点精确计算更准<br>
+      • <b>固定开支</b>（人工 / 场租 / 水电 / 其他）：按月填，改输入框自动保存<br>
+      • <b>推广费</b>：按日期+渠道逐笔手动登记（无平台自动同步）<br>
+      <span style="color:var(--text3)">以上均<b>按店铺独立</b>，切换顶部店铺会跟着变。</span>`)}
+
+    ${step(7, '看利润 & 预警', `
+      <b>📊 概览</b> / <b>💰 利润</b>：切顶部周期（今日 / 7 / 30 / 90 天），看每日收支明细、利润 TOP10、全部明细。<br>
+      <b>⚠️ 预警</b>：亏损 / 低利润 / 高利润 / 死货预警。切「全部店铺」看汇总，切具体店铺看单店。`)}
+
+    <div class="card" style="border-left:3px solid var(--danger)">
+      <h3 style="margin:0 0 0.5rem">⚠️ 哪些必须手动</h3>
+      <ol style="color:var(--text2);font-size:0.88rem;line-height:1.9;margin:0;padding-left:1.2rem">
+        <li>新建店铺（首次）</li>
+        <li>从千牛导出三类 CSV（产品 / 订单 / 退货）—— 系统不连千牛 API</li>
+        <li>撞单中等置信度的人工审核确认 / 拒绝</li>
+        <li>报价缺光源时补填光源单价</li>
+        <li>推广费逐笔登记、固定开支按月填、税率等成本参数设置</li>
+      </ol>
+    </div>`;
+}
+
+function bindImport() {
+  // 供应商表单
+  const sf = $('#supplierForm');
+  if (sf) sf.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = sf.querySelector('button');
+    btn.disabled = true; btn.textContent = '⏳ 导入中...';
+    const fd = new FormData(sf);
+    try {
+      const res = await fetch('/api/upload/supplier', {method:'POST', body:fd});
+      const data = await res.json();
+      const r = $('#supplierResult');
+      r.style.display = 'block';
+      if (data.ok) {
+        r.innerHTML = `<div class="result-ok">✅ 导入成功！${data.quotes} 条报价，${data.images} 张图片</div>`;
+        toast('供应商导入成功！', 'success');
+      } else {
+        r.innerHTML = `<div class="result-err">❌ ${esc(data.error)}</div>`;
+        toast('导入失败', 'error');
+      }
+    } catch(err) { toast('上传失败: '+err.message, 'error'); }
+    btn.disabled = false; btn.textContent = '📤 上传并导入';
+  });
+
+  // 店铺产品表单
+  const spf = $('#storeProductForm');
+  if (spf) spf.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = spf.querySelector('button');
+    btn.disabled = true; btn.textContent = '⏳ 导入中...';
+    const fd = new FormData(spf);
+    const sid = fd.get('store_id') || currentStoreId;
+    if (!sid) {
+      toast('请先选择店铺：店铺产品必须归属到具体店铺', 'error');
+      btn.disabled = false; btn.textContent = '📤 上传产品';
+      return;
+    }
+    fd.set('store_id', sid);
+    try {
+      const res = await fetch('/api/upload/store-products', {method:'POST', body:fd});
+      const data = await res.json();
+      const r = $('#storeProductResult');
+      r.style.display = 'block';
+      if (data.ok) {
+        r.innerHTML = `<div class="result-ok">✅ 导入成功！${data.count} 个SKU</div>`;
+        toast('店铺产品导入成功！', 'success');
+      } else {
+        r.innerHTML = `<div class="result-err">❌ ${esc(data.error)}</div>`;
+        toast('导入失败', 'error');
+      }
+    } catch(err) { toast('上传失败: '+err.message, 'error'); }
+    btn.disabled = false; btn.textContent = '📤 上传产品';
+  });
+
+  // 店铺订单表单
+  const sof = $('#storeOrderForm');
+  if (sof) sof.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = sof.querySelector('button');
+    btn.disabled = true; btn.textContent = '⏳ 导入中...';
+    const fd = new FormData(sof);
+    const sid = fd.get('store_id') || currentStoreId;
+    if (!sid) {
+      toast('请先选择店铺：订单必须归属到具体店铺', 'error');
+      btn.disabled = false; btn.textContent = '📤 上传订单';
+      return;
+    }
+    fd.set('store_id', sid);
+    try {
+      const res = await fetch('/api/upload/store-orders', {method:'POST', body:fd});
+      const data = await res.json();
+      const r = $('#storeOrderResult');
+      r.style.display = 'block';
+      if (data.ok) {
+        r.innerHTML = `<div class="result-ok">✅ 导入成功！${data.count} 条订单</div>`;
+        toast('订单导入成功！', 'success');
+      } else {
+        r.innerHTML = `<div class="result-err">❌ ${esc(data.error)}</div>`;
+        toast('导入失败', 'error');
+      }
+    } catch(err) { toast('上传失败: '+err.message, 'error'); }
+    btn.disabled = false; btn.textContent = '📤 上传订单';
+  });
+
+  // 退货表单
+  const srf = $('#storeReturnForm');
+  if (srf) srf.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = srf.querySelector('button');
+    btn.disabled = true; btn.textContent = '⏳ 导入中...';
+    const fd = new FormData(srf);
+    const sid = fd.get('store_id') || currentStoreId;
+    if (!sid) {
+      toast('请先选择店铺：退货必须归属到具体店铺', 'error');
+      btn.disabled = false; btn.textContent = '📤 上传退货';
+      return;
+    }
+    fd.set('store_id', sid);
+    try {
+      const res = await fetch('/api/upload/store-returns', {method:'POST', body:fd});
+      const data = await res.json();
+      const r = $('#storeReturnResult');
+      r.style.display = 'block';
+      if (data.ok) {
+        r.innerHTML = `<div class="result-ok">✅ 导入成功！${data.count} 条退货</div>`;
+        toast('退货导入成功！', 'success');
+      } else {
+        r.innerHTML = `<div class="result-err">❌ ${esc(data.error)}</div>`;
+        toast('导入失败', 'error');
+      }
+    } catch(err) { toast('上传失败: '+err.message, 'error'); }
+    btn.disabled = false; btn.textContent = '📤 上传退货';
+  });
+
+  // 填充店铺下拉框
+  populateStoreDropdowns();
+}
+
+// ── 固定成本管理 ──
+async function loadFixedCosts() {
+  try {
+    const sid = currentStoreId ? '?store_id=' + currentStoreId : '';
+    const res = await fetch('/api/fixed-costs' + sid);
+    const data = await res.json();
+    data.data.forEach(c => {
+      if (c.type === '人工') { const el = $('#fcLabor'); if (el) el.value = c.amount; }
+      if (c.type === '场租') { const el = $('#fcRent'); if (el) el.value = c.amount; }
+      if (c.type === '其他') { const el = $('#fcOther'); if (el) el.value = c.amount; }
+    });
+  } catch(e) { /* ignore */ }
+}
+
+async function saveFixedCosts() {
+  const costs = [
+    { type: '人工', amount: parseFloat($('#fcLabor')?.value||0) },
+    { type: '场租', amount: parseFloat($('#fcRent')?.value||0) },
+    { type: '其他', amount: parseFloat($('#fcOther')?.value||0) },
+  ];
+  const r = $('#fixedCostResult');
+  r.style.display = 'block';
+  try {
+    for (const c of costs) {
+      const body = { ...c };
+      if (currentStoreId) body.store_id = currentStoreId;
+      await fetch('/api/fixed-costs', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    }
+    r.innerHTML = '<div class="result-ok">✅ 固定成本已保存</div>';
+  } catch(e) {
+    r.innerHTML = '<div class="result-err">❌ 保存失败</div>';
+  }
+}
+
+// ── 分页 ──
+function paginate(total, pp, pn) {
+  const tp = Math.ceil(total/pp);
+  if (tp<=1) return '';
+  return `<div class="pagination">
+    <button class="btn btn-sm" ${pn<=1?'disabled':''} onclick="goPage(${pn-1})">‹ 上一页</button>
+    <span class="page-info">${pn} / ${tp}</span>
+    <button class="btn btn-sm" ${pn>=tp?'disabled':''} onclick="goPage(${pn+1})">下一页 ›</button>
+  </div>`;
+}
+
+// ── 全局函数 ──
+window.navigate = navigate;
+window.setCat = function(cat) { currentCat = cat; currentPageNum = 1; render(currentPage); };
+window.setSupplier = function(s) { currentSupplier = s; currentPageNum = 1; render(currentPage); };
+window.goPage = function(n) { currentPageNum = n; render(currentPage); };
+window.showDetail = showDetail;
+window.zoomImg = zoomImg;
+window.changeDays = changeDays;
+window.customDays = customDays;
+window.saveFixedCosts = saveFixedCosts;
+window.saveExpense = saveExpense;
+window.saveMarketingCost = saveMarketingCost;
+window.saveCostSettings = saveCostSettings;
+window.runMatch = runMatch;
+window.confirmMatch = confirmMatch;
+window.rejectMatch = rejectMatch;
+window.changeStore = changeStore;
+window.addStore = addStore;
+window.submitNewStore = submitNewStore;
+window.loadOrders = loadOrders;
+
+// ── 启动 ──
+$$('.topnav-item').forEach(item => {
+  item.addEventListener('click', () => navigate(item.dataset.page));
+});
+
+// 店铺添加按钮 — 双重绑定确保可靠
+const storeAddBtn = $('#storeAdd');
+if (storeAddBtn) {
+  storeAddBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    addStore();
+  });
+}
+
+// 初始加载
+loadStores();
+navigate('home');
+
+})();

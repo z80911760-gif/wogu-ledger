@@ -1,0 +1,37 @@
+[project]
+name = "wogu-ledger"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = [
+    "sqlalchemy>=2.0",
+    "pandas",
+    "openpyxl",
+    "click",
+    "streamlit",
+    "plotly",
+    "sentence-transformers",
+    "faiss-cpu",
+    "pdfplumber",
+]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.ruff.lint]
+# E711/E712: SQLAlchemy 的 .filter(Model.col == None/True/False) 是ORM querying
+# 的标准写法（列对象重载了 __eq__ 生成 SQL），改成 `is None`/`is True` 会让查询条件
+# 失效（变成恒定的 Python 布尔值，不再生成 WHERE 子句），这是本项目下的已知误报。
+ignore = ["E711", "E712"]
+
+[tool.ruff.lint.per-file-ignores]
+# 这些文件需要先把项目根目录加入 sys.path，才能导入 src.* 包，
+# import 必须排在 sys.path.insert 之后，是有意为之，不是疏漏。
+"api_server.py" = ["E402"]
+"src/dashboard/app.py" = ["E402"]
+"scripts/bootstrap.py" = ["E402"]
+# 这三个是独立运行的脚本式测试（python tests/xxx.py 直接跑，已从 pytest 收集中排除），
+# 同样依赖 sys.path 注入，import 顺序为有意为之。
+"tests/test_integration.py" = ["E402"]
+"tests/test_e2e.py" = ["E402"]
+"tests/test_real_supplier.py" = ["E402"]
