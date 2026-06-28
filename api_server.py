@@ -1103,7 +1103,10 @@ def upload_supplier():
     if not f:
         return jsonify({'error': '请上传文件'}), 400
 
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix='.xlsx')
+    # 用文件真实后缀,不要写死 .xlsx —— 否则 CSV/xls/pdf 会被当成 xlsx 解析而报错
+    # (须与 /preview 接口保持一致)
+    suffix = Path(f.filename).suffix.lower() or '.xlsx'
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
     f.save(tmp.name)
     tmp.close()
 

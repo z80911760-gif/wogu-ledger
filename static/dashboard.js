@@ -1025,22 +1025,25 @@ function bindImport() {
   const sf = $('#supplierForm');
   if (sf) sf.addEventListener('submit', async e => {
     e.preventDefault();
+    const fileInput = sf.querySelector('[name=file]');
+    if (!fileInput || !fileInput.files[0]) { toast('请先选择文件', 'error'); return; }
     const btn = sf.querySelector('button');
-    btn.disabled = true; btn.textContent = '⏳ 导入中...';
-    const fd = new FormData(sf);
+    btn.disabled = true; btn.textContent = '⏳ 识别中...';
+    const r = $('#supplierResult');
+    r.style.display = 'block';
     try {
-      const res = await fetch('/api/upload/supplier', {method:'POST', body:fd});
+      // 第一步：先预览，让用户确认/纠正列对应（不同供应商表格格式不一）
+      const fd = new FormData();
+      fd.append('file', fileInput.files[0]);
+      const res = await fetch('/api/upload/supplier/preview', {method:'POST', body:fd});
       const data = await res.json();
-      const r = $('#supplierResult');
-      r.style.display = 'block';
       if (data.ok) {
-        r.innerHTML = `<div class="result-ok">✅ 导入成功！${data.quotes} 条报价，${data.images} 张图片</div>`;
-        toast('供应商导入成功！', 'success');
+        renderSupplierMapping(data);
       } else {
         r.innerHTML = `<div class="result-err">❌ ${esc(data.error)}</div>`;
-        toast('导入失败', 'error');
+        toast('识别失败', 'error');
       }
-    } catch(err) { toast('上传失败: '+err.message, 'error'); }
+    } catch(err) { toast('识别失败: '+err.message, 'error'); }
     btn.disabled = false; btn.textContent = '📤 上传并导入';
   });
 
@@ -1137,6 +1140,72 @@ function bindImport() {
   // 填充店铺下拉框
   populateStoreDropdowns();
 }
+
+// ── 供应商导入：列对应确认（自动猜 + 人工确认） ──
+// 渲染"确认列对应"面板：每个关键字段一个下拉框，预选自动识别结果，用户可改
+function renderSupplierMapping(data) {
+  const r = $('#supplierResult');
+  const cols = data.columns || [];
+  const fields = data.standard_fields || {};
+  const mapping = data.mapping || {};
+  const required = ['product_name', 'unit_price'];
+  const opt = (sel) => `<option value="">（无）</option>` +
+    cols.map(c => `<option value="${esc(c)}" ${c===sel?'selected':''}>${esc(c)}</option>`).join('');
+  const rows = Object.keys(fields).map(f => {
+    const req = required.includes(f);
+    return `<div style="display:flex;align-items:center;gap:0.6rem;margin-bottom:0.5rem">
+      <span style="width:110px;color:${req?'var(--warning)':'var(--text2)'};font-size:0.85rem">${esc(fields[f])}${req?' *':''}</span>
+      <select class="form-input map-select" data-field="${esc(f)}" style="flex:1">${opt(mapping[f])}</select>
+    </div>`;
+  }).join('');
+  const warn = (data.missing_required && data.missing_required.length)
+    ? `<div class="result-err" style="margin-bottom:0.6rem">⚠️ 自动识别没认出：${data.missing_required.map(f=>esc(fields[f]||f)).join('、')}，请在下方手动选择对应的列。</div>`
+    : `<div class="result-ok" style="margin-bottom:0.6rem">✅ 已自动识别，请核对下面的列对应是否正确，可手动调整。</div>`;
+  const sampleCols = cols.slice(0, 6);
+  const sampleTbl = (data.sample && data.sample.length) ? `
+    <div style="overflow-x:auto;margin:0.6rem 0"><table style="font-size:0.78rem;width:100%">
+      <thead><tr>${sampleCols.map(c=>`<th style="text-align:left;padding:2px 8px;color:var(--text3)">${esc(c)}</th>`).join('')}</tr></thead>
+      <tbody>${data.sample.map(row=>`<tr>${sampleCols.map(c=>`<td style="padding:2px 8px">${esc(String(row[c]??''))}</td>`).join('')}</tr>`).join('')}</tbody>
+    </table></div>` : '';
+  r.innerHTML = `${warn}
+    <div style="font-size:0.8rem;color:var(--text3);margin-bottom:0.4rem">数据预览（前几行）：</div>
+    ${sampleTbl}
+    <div style="font-size:0.8rem;color:var(--text3);margin:0.6rem 0 0.4rem">请确认每个字段对应表里的哪一列（带 * 必填）：</div>
+    ${rows}
+    <button class="btn btn-primary" style="margin-top:0.6rem" onclick="confirmSupplierImport()">✅ 确认并导入</button>`;
+}
+
+// 收集用户确认的列映射 → 带 column_override 真正导入
+async function confirmSupplierImport() {
+  const sf = $('#supplierForm');
+  const fileInput = sf ? sf.querySelector('[name=file]') : null;
+  if (!fileInput || !fileInput.files[0]) { toast('文件已丢失，请重新选择', 'error'); return; }
+  const override = {};
+  $$('.map-select').forEach(sel => { if (sel.value) override[sel.dataset.field] = sel.value; });
+  if (!override.product_name || !override.unit_price) {
+    toast('请先指定"产品名称"和"价格"对应的列', 'error'); return;
+  }
+  const r = $('#supplierResult');
+  const fd = new FormData();
+  fd.append('file', fileInput.files[0]);
+  fd.append('name', sf.querySelector('[name=name]').value || '新供应商');
+  fd.append('code', sf.querySelector('[name=code]').value || 'NEW');
+  fd.append('column_override', JSON.stringify(override));
+  try {
+    const res = await fetch('/api/upload/supplier', {method:'POST', body:fd});
+    const data = await res.json();
+    if (data.ok) {
+      r.innerHTML = `<div class="result-ok">✅ 导入成功！${data.quotes} 条报价，${data.images} 张图片</div>`;
+      toast('供应商导入成功！', 'success');
+    } else {
+      r.innerHTML = `<div class="result-err">❌ ${esc(data.error)}</div>`;
+      toast('导入失败', 'error');
+    }
+  } catch(err) { toast('导入失败: '+err.message, 'error'); }
+}
+
+// 供 HTML inline onclick 调用
+window.confirmSupplierImport = confirmSupplierImport;
 
 // ── 固定成本管理 ──
 async function loadFixedCosts() {
