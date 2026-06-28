@@ -1045,11 +1045,59 @@ def _auto_create_products(session, supplier_id):
     return count
 
 
+@app.route('/api/upload/supplier/preview', methods=['POST'])
+def preview_supplier():
+    """解析报价表但【不入库】：返回识别到的列、自动猜的映射、样本数据，
+
+    供前端让用户确认/纠正"哪一列是产品名、哪一列是价格"。不同供应商表格
+    格式各异，自动识别不一定对，所以入库前先给用户看一眼、能手动改。
+    """
+    from src.ingest.supplier_parser import _read_file, SUPPLIER_COLUMN_PATTERNS
+    from src.ingest.column_mapper import ColumnMapper
+    import tempfile
+
+    f = request.files.get('file')
+    if not f:
+        return jsonify({'ok': False, 'error': '请上传文件'}), 400
+    suffix = Path(f.filename).suffix.lower() or '.xlsx'
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+    f.save(tmp.name)
+    tmp.close()
+    try:
+        raw_df = _read_file(tmp.name)
+        raw_df.columns = [str(c) for c in raw_df.columns]
+        all_cols = list(raw_df.columns)
+        auto = ColumnMapper(patterns=SUPPLIER_COLUMN_PATTERNS).auto_map(raw_df)  # {原始列: 标准字段}
+        # 反转给前端: {标准字段: 原始列}，同一字段取第一个命中的列
+        std_to_orig = {}
+        for orig, std in auto.items():
+            std_to_orig.setdefault(std, str(orig))
+        sample = raw_df.head(3).astype(str).to_dict('records')
+        missing = [r for r in ('product_name', 'unit_price') if r not in auto.values()]
+        return jsonify({
+            'ok': True,
+            'columns': all_cols,
+            'mapping': std_to_orig,
+            'sample': sample,
+            'missing_required': missing,
+            'standard_fields': {
+                'product_name': '产品名称/型号', 'unit_price': '价格/单价',
+                'product_code': '货号', 'spec': '规格', 'dimensions': '尺寸',
+                'material': '材质', 'color': '颜色', 'image': '图片',
+            },
+        })
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
+    finally:
+        os.unlink(tmp.name)
+
+
 @app.route('/api/upload/supplier', methods=['POST'])
 def upload_supplier():
     from src.ingest.supplier_parser import parse_supplier_quotes
     import tempfile
     import shutil
+    import json
 
     f = request.files.get('file')
     if not f:
@@ -1063,6 +1111,14 @@ def upload_supplier():
     code = request.form.get('code', 'NEW')
     light_source_cost_param = request.form.get('light_source_cost')
     light_source_cost = float(light_source_cost_param) if light_source_cost_param else None
+    # 人工纠正的列映射（前端确认后以 JSON 传入：{标准字段: 原始列名}）
+    override_param = request.form.get('column_override')
+    column_override = None
+    if override_param:
+        try:
+            column_override = json.loads(override_param)
+        except (ValueError, TypeError):
+            column_override = None
 
     s = get_session()
     try:
@@ -1072,7 +1128,9 @@ def upload_supplier():
         img_dir = Path('data/images') / supplier.short_code
         img_dir.mkdir(parents=True, exist_ok=True)
 
-        df, mapping = parse_supplier_quotes(tmp.name, supplier_name=name)
+        df, mapping = parse_supplier_quotes(
+            tmp.name, supplier_name=name, column_override=column_override
+        )
 
         # 守卫:认不出"产品名称/价格"列、或这两列解析出来全是空 → 直接拒绝，
         # 不要静默导入一堆空记录(用户踩过的真实坑:华雅报价表161条全空)。
