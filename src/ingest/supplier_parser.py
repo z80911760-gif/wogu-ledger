@@ -719,17 +719,53 @@ def _map_images_to_rows(
     return result
 
 
+def _score_header_row(values) -> int:
+    """一行单元格能匹配到多少个不同的标准字段（用于判断哪一行才是真正的表头）。"""
+    matched = set()
+    for cell in values:
+        s = str(cell).strip()
+        if not s or s.lower() == "nan":
+            continue
+        for std, aliases in SUPPLIER_COLUMN_PATTERNS.items():
+            if any(a == s or a in s or s in a for a in aliases):
+                matched.add(std)
+                break
+    return len(matched)
+
+
+def _find_header_row(raw_df: pd.DataFrame, max_scan: int = 15, min_score: int = 2) -> int:
+    """扫描前若干行，找出最像表头的那一行的行号。
+
+    很多供应商报价表第一行是公司抬头/地址/声明等说明文字，真正的列标题在下面几行。
+    这里按"一行能匹配到多少个已知字段"打分，取分最高的行作为表头；都很低则回退到第0行。
+    """
+    best_idx, best_score = 0, 0
+    for i in range(min(max_scan, len(raw_df))):
+        score = _score_header_row(raw_df.iloc[i].tolist())
+        if score > best_score:
+            best_score, best_idx = score, i
+    return best_idx if best_score >= min_score else 0
+
+
 def _read_file(file_path: str) -> pd.DataFrame:
-    """读取 Excel / CSV / PDF 文件，自动处理表头"""
+    """读取 Excel / CSV / PDF 文件，自动处理表头（含"表头不在第一行"的情况）"""
     path = Path(file_path)
     suffix = path.suffix.lower()
 
     if suffix in [".xlsx", ".xls"]:
-        df = pd.read_excel(file_path)
+        raw = pd.read_excel(file_path, header=None)
+        hdr = _find_header_row(raw)
+        if hdr > 0:
+            print(f"  📍 检测到真正的表头在第 {hdr + 1} 行（上方 {hdr} 行是抬头/说明，已跳过）")
+        df = pd.read_excel(file_path, header=hdr)
         df = df.dropna(how="all").dropna(axis=1, how="all")
         return df
     elif suffix == ".csv":
-        return pd.read_csv(file_path)
+        raw = pd.read_csv(file_path, header=None)
+        hdr = _find_header_row(raw)
+        if hdr > 0:
+            print(f"  📍 检测到真正的表头在第 {hdr + 1} 行（上方 {hdr} 行是抬头/说明，已跳过）")
+        return pd.read_csv(file_path, header=hdr)
     elif suffix == ".pdf":
         return _read_pdf(file_path)
     else:
