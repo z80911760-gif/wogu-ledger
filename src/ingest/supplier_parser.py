@@ -28,6 +28,7 @@ def parse_supplier_quotes(
     supplier_name: str = None,
     image_folder: str = None,
     interactive: bool = False,
+    column_override: Optional[Dict[str, str]] = None,
 ) -> Tuple[pd.DataFrame, Dict[str, str]]:
     """解析供应商报价文件，自动识别列名并规范化。
 
@@ -40,6 +41,9 @@ def parse_supplier_quotes(
         file_path: 报价文件路径
         supplier_name: 供应商名称
         image_folder: 独立图片文件夹路径
+        column_override: 人工指定的列映射 {标准字段: 原始列名}，用于自动识别不准时
+            由用户在界面上手动纠正（不同供应商表格格式各异，自动猜不一定对）。
+            该映射优先级高于自动识别。
 
     Returns:
         (规范化后的DataFrame, 列名映射字典)
@@ -66,6 +70,17 @@ def parse_supplier_quotes(
     # 2. 自动映射列名
     mapper = ColumnMapper(patterns=SUPPLIER_COLUMN_PATTERNS)
     mapping = mapper.auto_map(df)
+
+    # 2b. 人工指定的列映射优先生效（界面上用户确认/纠正后传入）
+    if column_override:
+        df_cols = set(df.columns)
+        for std_field, orig_col in column_override.items():
+            if orig_col not in df_cols:
+                continue  # 用户指定的列在表里不存在,忽略
+            # 先清掉自动识别中映射到同一标准字段的其它列,确保人工指定唯一生效
+            for existing_orig in [o for o, s in mapping.items() if s == std_field]:
+                del mapping[existing_orig]
+            mapping[orig_col] = std_field
 
     # 检查关键列
     required = ["product_name", "unit_price"]
