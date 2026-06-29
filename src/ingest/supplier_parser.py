@@ -223,6 +223,84 @@ def _sheet_to_category(sheet_name: str) -> Optional[str]:
     return name if name.endswith("灯") else None
 
 
+def _extract_drawing_images(file_path: str) -> Dict[str, Dict[int, str]]:
+    """提取 Excel 各工作表的浮动图片(WPS/标准 Excel),返回 {工作表名: {0基行号: 临时图片路径}}。
+
+    图片通过 drawing 锚点的 from-row 关联到具体行(0基,含表头)。每张图释放到临时文件。
+    解析失败时安全返回空,不影响数据导入。
+    """
+    import zipfile
+    import tempfile
+    import re
+    import xml.etree.ElementTree as ET
+
+    NS = {
+        "xdr": "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+    }
+    EMBED = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+    result: Dict[str, Dict[int, str]] = {}
+    try:
+        z = zipfile.ZipFile(file_path)
+    except Exception:
+        return result
+    names = set(z.namelist())
+    try:
+        wb = z.read("xl/workbook.xml").decode("utf-8", "replace")
+        sheet_order = re.findall(r'<sheet[^>]*name="([^"]+)"', wb)
+    except Exception:
+        return result
+
+    for idx, sname in enumerate(sheet_order, start=1):
+        rels_path = f"xl/worksheets/_rels/sheet{idx}.xml.rels"
+        if rels_path not in names:
+            continue
+        rels = z.read(rels_path).decode("utf-8", "replace")
+        dm = re.search(r'Target="[^"]*?(drawing\d+)\.xml"', rels)
+        if not dm:
+            continue
+        dname = dm.group(1)
+        drel_path = f"xl/drawings/_rels/{dname}.xml.rels"
+        if drel_path not in names:
+            continue
+        drel = z.read(drel_path).decode("utf-8", "replace")
+        # 逐个 Relationship 解析 Id 和 Target,与属性书写顺序无关
+        # (WPS 是 Id 在前,openpyxl 是 Id 在后,不能假设顺序)
+        id2media = {}
+        for rel in re.findall(r"<Relationship\b[^>]*?/?>", drel):
+            rid = re.search(r'Id="([^"]+)"', rel)
+            tgt = re.search(r"(media/image\d+\.\w+)", rel)
+            if rid and tgt:
+                id2media[rid.group(1)] = tgt.group(1)
+        try:
+            root = ET.fromstring(z.read(f"xl/drawings/{dname}.xml"))
+        except Exception:
+            continue
+        row2img: Dict[int, str] = {}
+        for anc in root:
+            frm = anc.find("xdr:from", NS)
+            blip = anc.find(".//a:blip", NS)
+            if frm is None or blip is None:
+                continue
+            row_el = frm.find("xdr:row", NS)
+            if row_el is None:
+                continue
+            media = id2media.get(blip.get(EMBED))
+            arc = f"xl/{media}" if media else None
+            if not arc or arc not in names:
+                continue
+            row = int(row_el.text)
+            if row in row2img:
+                continue
+            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=Path(media).suffix or ".png")
+            tmp.write(z.read(arc))
+            tmp.close()
+            row2img[row] = tmp.name
+        if row2img:
+            result[sname] = row2img
+    return result
+
+
 def parse_all_sheets(
     file_path: str,
     supplier_name: str = None,
@@ -233,12 +311,13 @@ def parse_all_sheets(
     - 表名以"灯"结尾的(吊灯/吸顶灯/壁灯…)，该表所有行的 category 设为表名；
       年份表(2026/2025/2024)等 category 留空。
     - 跳过非数据表(如 WpsReserved_CellImgList)和认不出产品名/价格的表。
-    - 多表场景不做图片提取(跨表映射不可靠)。
+    - 浮动图片按 drawing 锚点的行号对齐到具体产品行(仅在行未被丢弃、对齐可靠时附图)。
 
     Returns:
         (合并后的 DataFrame, {表名: 该表导入情况说明})
     """
     xl = pd.ExcelFile(file_path)
+    drawing_images = _extract_drawing_images(file_path)  # {表名: {0基行号: 临时图路径}}
     frames = []
     summary: Dict[str, str] = {}
     for s in xl.sheet_names:
@@ -261,8 +340,30 @@ def parse_all_sheets(
         cat = _sheet_to_category(s)
         df = df.copy()
         df["category"] = cat
+
+        # 附图：按行对齐。parse 内部对行做了 dropna(how='all')+reset_index，
+        # 这里用同样规则还原"每条记录的原始数据行号",再换算成 sheet 绝对行号查图。
+        img_n = 0
+        imgmap = drawing_images.get(s)
+        if imgmap:
+            raw = pd.read_excel(file_path, sheet_name=s, header=None)
+            hdr = _find_header_row(raw)
+            full = pd.read_excel(file_path, sheet_name=s, header=hdr)
+            orig_rows = list(full.dropna(how="all").index)  # 与 parse 保留的行一致、同序
+            if len(orig_rows) == len(df):
+                paths = []
+                for i in range(len(df)):
+                    sheet_row = hdr + 1 + int(orig_rows[i])
+                    p = imgmap.get(sheet_row)
+                    paths.append([p] if p else [])
+                    if p:
+                        img_n += 1
+                df["image_paths"] = paths
         frames.append(df)
-        summary[s] = f"{len(df)} 条" + (f" → {cat}" if cat else "（未分类）")
+        note = f"{len(df)} 条" + (f" → {cat}" if cat else "（未分类）")
+        if img_n:
+            note += f"，{img_n} 张图"
+        summary[s] = note
     if not frames:
         raise ValueError("没有可导入的数据工作表")
     combined = pd.concat(frames, ignore_index=True)
