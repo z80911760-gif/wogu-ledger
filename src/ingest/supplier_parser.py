@@ -301,6 +301,25 @@ def _extract_drawing_images(file_path: str) -> Dict[str, Dict[int, str]]:
     return result
 
 
+def _drop_raw_header_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """删掉表中间夹的"重复表头行"(单元格值=列名,如 名称栏里又写了"名称")。
+
+    必须在 ffill 之前调用:否则重复表头里的"名称"会被向下填充污染下面所有真实产品。
+    判据:一行里有 ≥2 个单元格的值等于它所在列的列名,就判定为重复表头行。
+    保留原始索引(不 reset),方便上层按行号对齐图片。
+    """
+    if not len(df):
+        return df
+    cols = [str(c).strip() for c in df.columns]
+
+    def _is_header(row) -> bool:
+        hits = sum(1 for c, v in zip(cols, row) if str(v).strip() == c and c)
+        return hits >= 2
+
+    mask = df.apply(_is_header, axis=1)
+    return df[~mask] if mask.any() else df
+
+
 def parse_all_sheets(
     file_path: str,
     supplier_name: str = None,
@@ -349,7 +368,10 @@ def parse_all_sheets(
             raw = pd.read_excel(file_path, sheet_name=s, header=None)
             hdr = _find_header_row(raw)
             full = pd.read_excel(file_path, sheet_name=s, header=hdr)
-            orig_rows = list(full.dropna(how="all").index)  # 与 parse 保留的行一致、同序
+            # 必须和 _read_file 走完全相同的行过滤序列(删重复表头→删空行),
+            # 这样存活的原始行号才与 parse 后的 df 一一对应,图片才不会错位。
+            full = _drop_raw_header_rows(full)
+            orig_rows = list(full.dropna(how="all").index)
             if len(orig_rows) == len(df):
                 paths = []
                 for i in range(len(df)):
@@ -934,15 +956,17 @@ def _read_file(file_path: str, sheet_name=None) -> pd.DataFrame:
         if hdr > 0:
             print(f"  📍 检测到真正的表头在第 {hdr + 1} 行（上方 {hdr} 行是抬头/说明，已跳过）")
         df = pd.read_excel(file_path, sheet_name=sheet, header=hdr)
+        df = _drop_raw_header_rows(df)  # 删表中间夹的重复表头(必须在 ffill 前)
         df = df.dropna(how="all").dropna(axis=1, how="all")
-        # 删空行后索引会出现空缺，下游有按行号取值的逻辑(图片列)，必须重置成连续索引
+        # 删行后索引会出现空缺，下游有按行号取值的逻辑(图片列)，必须重置成连续索引
         return df.reset_index(drop=True)
     elif suffix == ".csv":
         raw = pd.read_csv(file_path, header=None)
         hdr = _find_header_row(raw)
         if hdr > 0:
             print(f"  📍 检测到真正的表头在第 {hdr + 1} 行（上方 {hdr} 行是抬头/说明，已跳过）")
-        return pd.read_csv(file_path, header=hdr)
+        df = pd.read_csv(file_path, header=hdr)
+        return _drop_raw_header_rows(df).reset_index(drop=True)
     elif suffix == ".pdf":
         return _read_pdf(file_path)
     else:

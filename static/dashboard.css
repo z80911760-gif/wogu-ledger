@@ -316,8 +316,9 @@ td.number.negative { color: var(--danger); }
 .lightbox-content {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 1.5rem;
-  max-width: 720px; width: 90vw; position: relative;
+  max-width: 720px; width: 90vw; min-width: min(300px, 88vw); position: relative;
   display: flex; gap: 1.5rem; box-shadow: var(--shadow-lg);
+  max-height: 90vh; overflow-y: auto;
 }
 .lightbox-close {
   position: absolute; top: 0.75rem; right: 0.75rem;

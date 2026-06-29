@@ -238,11 +238,36 @@ function changeDays(days) {
   render(currentPage);
 }
 function customDays() {
-  const d = prompt('输入天数（如 14）：', '14');
-  if (d && parseInt(d) > 0) {
-    currentDays = parseInt(d);
-    render(currentPage);
-  }
+  // 不用原生 prompt()（部分浏览器/嵌入场景会被静默拦截，表现为"点不开"），改用页面内浮层
+  if ($('#customDaysDialog')) return;
+  const overlay = document.createElement('div');
+  overlay.className = 'lightbox';
+  overlay.id = 'customDaysDialog';
+  overlay.innerHTML = `
+    <div class="lightbox-content" style="display:flex;flex-direction:column;gap:1rem;max-width:320px;width:90vw">
+      <button class="lightbox-close" onclick="this.closest('.lightbox').remove()">✕</button>
+      <h3 style="margin:0">📅 自定义统计天数</h3>
+      <input id="customDaysInput" class="form-input" type="number" min="1" max="3650" placeholder="例如 14" value="${currentDays}">
+      <div style="display:flex;gap:0.6rem;justify-content:flex-end">
+        <button class="btn" onclick="this.closest('.lightbox').remove()">取消</button>
+        <button class="btn btn-primary" onclick="applyCustomDays()">确定</button>
+      </div>
+    </div>`;
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+  document.body.appendChild(overlay);
+  const inp = $('#customDaysInput');
+  inp.focus();
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') applyCustomDays(); if (e.key === 'Escape') overlay.remove(); });
+}
+
+function applyCustomDays() {
+  const inp = $('#customDaysInput');
+  const d = inp ? parseInt(inp.value) : 0;
+  if (!d || d < 1) { toast('请输入有效天数', 'error'); return; }
+  currentDays = d;
+  const dlg = $('#customDaysDialog');
+  if (dlg) dlg.remove();
+  render(currentPage);
 }
 
 function drawChart() {
@@ -1261,6 +1286,7 @@ window.showDetail = showDetail;
 window.zoomImg = zoomImg;
 window.changeDays = changeDays;
 window.customDays = customDays;
+window.applyCustomDays = applyCustomDays;
 window.saveFixedCosts = saveFixedCosts;
 window.saveExpense = saveExpense;
 window.saveMarketingCost = saveMarketingCost;
