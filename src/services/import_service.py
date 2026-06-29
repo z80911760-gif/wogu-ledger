@@ -130,6 +130,7 @@ def save_supplier_quotes(
             product_name=str(row.get("product_name", "")),
             product_code=_str_or_none(row.get("product_code")),
             spec=_str_or_none(row.get("spec")),
+            category=_str_or_none(row.get("category")),
             dimensions=_str_or_none(row.get("dimensions")),
             is_mm_dimensions=bool(row.get("is_mm_dimensions", False)),
             packing_dimensions=_str_or_none(row.get("packing_dimensions")),

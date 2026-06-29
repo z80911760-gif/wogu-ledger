@@ -29,6 +29,8 @@ def parse_supplier_quotes(
     image_folder: str = None,
     interactive: bool = False,
     column_override: Optional[Dict[str, str]] = None,
+    sheet_name=None,
+    extract_images: bool = True,
 ) -> Tuple[pd.DataFrame, Dict[str, str]]:
     """解析供应商报价文件，自动识别列名并规范化。
 
@@ -49,7 +51,7 @@ def parse_supplier_quotes(
         (规范化后的DataFrame, 列名映射字典)
     """
     # 1. 读取文件
-    df = _read_file(file_path)
+    df = _read_file(file_path, sheet_name=sheet_name)
 
     if df.empty:
         raise ValueError(f"未能读取到数据: {file_path}")
@@ -81,6 +83,20 @@ def parse_supplier_quotes(
             for existing_orig in [o for o, s in mapping.items() if s == std_field]:
                 del mapping[existing_orig]
             mapping[orig_col] = std_field
+
+    # 2c. "型号"修正：很多报价表既有"名称"(产品名)又有"型号"(具体款式/规格代码)。
+    # 因为"型号"也是 product_name 的别名,会和"名称"冲突被丢弃,导致同名产品的多个型号
+    # 无法区分。这里：当存在真正的"名称"列时,把"型号"列让给 product_code(用于区分SKU)。
+    if not (column_override and "product_code" in column_override):
+        name_cols = [o for o, s in mapping.items() if s == "product_name"]
+        has_real_name = any(
+            ("名称" in str(o) or "品名" in str(o) or str(o).strip() in ("名", "名字"))
+            for o in name_cols
+        )
+        if has_real_name and "product_code" not in mapping.values():
+            for o in list(mapping.keys()):
+                if mapping[o] == "product_name" and "型号" in str(o):
+                    mapping[o] = "product_code"
 
     # 检查关键列
     required = ["product_name", "unit_price"]
@@ -129,8 +145,8 @@ def parse_supplier_quotes(
     # 4. 处理图片（按优先级）
     df_renamed["image_paths"] = None
 
-    # 4a. 尝试提取 Excel 内嵌图片
-    embedded_images = _extract_excel_images(file_path)
+    # 4a. 尝试提取 Excel 内嵌图片（多 sheet 批量导入时跳过：跨表图片映射不可靠）
+    embedded_images = _extract_excel_images(file_path) if extract_images else []
     if embedded_images:
         print(f"\n🖼️ 从Excel中提取到 {len(embedded_images)} 张内嵌图片")
         df_renamed["image_paths"] = _map_images_to_rows(
@@ -196,6 +212,61 @@ def parse_supplier_quotes(
             df_renamed[col] = None
 
     return df_renamed, mapping
+
+
+def _sheet_to_category(sheet_name: str) -> Optional[str]:
+    """工作表名能否当作灯具类型：以"灯"结尾的(吊灯/吸顶灯/壁灯/小吊台灯…)就是类型，
+
+    年份表(2026/2025)、保留表(WpsReserved…)等返回 None(不分类)。
+    """
+    name = str(sheet_name).strip()
+    return name if name.endswith("灯") else None
+
+
+def parse_all_sheets(
+    file_path: str,
+    supplier_name: str = None,
+    column_override: Optional[Dict[str, str]] = None,
+) -> Tuple[pd.DataFrame, Dict[str, str]]:
+    """读取 Excel 的所有数据工作表并合并成一个 DataFrame。
+
+    - 表名以"灯"结尾的(吊灯/吸顶灯/壁灯…)，该表所有行的 category 设为表名；
+      年份表(2026/2025/2024)等 category 留空。
+    - 跳过非数据表(如 WpsReserved_CellImgList)和认不出产品名/价格的表。
+    - 多表场景不做图片提取(跨表映射不可靠)。
+
+    Returns:
+        (合并后的 DataFrame, {表名: 该表导入情况说明})
+    """
+    xl = pd.ExcelFile(file_path)
+    frames = []
+    summary: Dict[str, str] = {}
+    for s in xl.sheet_names:
+        if "WpsReserved" in str(s) or not str(s).strip():
+            continue
+        try:
+            df, mapping = parse_supplier_quotes(
+                file_path,
+                supplier_name=supplier_name,
+                column_override=column_override,
+                sheet_name=s,
+                extract_images=False,
+            )
+        except Exception as e:  # noqa: BLE001 - 单表失败不应中断整批
+            summary[s] = f"跳过（解析失败：{e}）"
+            continue
+        if "product_name" not in mapping.values() or "unit_price" not in mapping.values():
+            summary[s] = "跳过（认不出产品名/价格列）"
+            continue
+        cat = _sheet_to_category(s)
+        df = df.copy()
+        df["category"] = cat
+        frames.append(df)
+        summary[s] = f"{len(df)} 条" + (f" → {cat}" if cat else "（未分类）")
+    if not frames:
+        raise ValueError("没有可导入的数据工作表")
+    combined = pd.concat(frames, ignore_index=True)
+    return combined, summary
 
 
 def _extract_excel_images(file_path: str) -> Dict[int, List[str]]:
@@ -747,19 +818,24 @@ def _find_header_row(raw_df: pd.DataFrame, max_scan: int = 15, min_score: int = 
     return best_idx if best_score >= min_score else 0
 
 
-def _read_file(file_path: str) -> pd.DataFrame:
-    """读取 Excel / CSV / PDF 文件，自动处理表头（含"表头不在第一行"的情况）"""
+def _read_file(file_path: str, sheet_name=None) -> pd.DataFrame:
+    """读取 Excel / CSV / PDF 文件，自动处理表头（含"表头不在第一行"的情况）
+
+    sheet_name=None 时读第一个工作表；指定工作表名则读该表（用于多 sheet 批量导入）。
+    """
     path = Path(file_path)
     suffix = path.suffix.lower()
+    sheet = 0 if sheet_name is None else sheet_name
 
     if suffix in [".xlsx", ".xls"]:
-        raw = pd.read_excel(file_path, header=None)
+        raw = pd.read_excel(file_path, sheet_name=sheet, header=None)
         hdr = _find_header_row(raw)
         if hdr > 0:
             print(f"  📍 检测到真正的表头在第 {hdr + 1} 行（上方 {hdr} 行是抬头/说明，已跳过）")
-        df = pd.read_excel(file_path, header=hdr)
+        df = pd.read_excel(file_path, sheet_name=sheet, header=hdr)
         df = df.dropna(how="all").dropna(axis=1, how="all")
-        return df
+        # 删空行后索引会出现空缺，下游有按行号取值的逻辑(图片列)，必须重置成连续索引
+        return df.reset_index(drop=True)
     elif suffix == ".csv":
         raw = pd.read_csv(file_path, header=None)
         hdr = _find_header_row(raw)

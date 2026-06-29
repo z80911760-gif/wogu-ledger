@@ -126,6 +126,7 @@ class SupplierQuote(Base):
     product_name: Mapped[str] = mapped_column(String(200), comment="产品名称")
     product_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, comment="供应商货号/编码")
     spec: Mapped[Optional[str]] = mapped_column(String(500), nullable=True, comment="规格描述")
+    category: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, comment="灯具类型/类别，如 吊灯/吸顶灯/壁灯；来源可为工作表页签名，为空时按产品名推断")
 
     # 灯饰专属属性
     dimensions: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, comment="尺寸，如 直径60cm*高40cm")

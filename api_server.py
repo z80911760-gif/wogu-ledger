@@ -820,7 +820,7 @@ def quotes():
             q = q.filter(SupplierQuote.supplier.has(Supplier.name == supplier))
         if cat:
             all_quotes = q.all()
-            filtered = [r for r in all_quotes if classify_product(r.product_name) == cat]
+            filtered = [r for r in all_quotes if (r.category or classify_product(r.product_name)) == cat]
             ids = [r.id for r in filtered]
             q = q.filter(SupplierQuote.id.in_(ids)) if ids else q.filter(SupplierQuote.id == -1)
         total = q.count()
@@ -842,7 +842,7 @@ def quotes():
                 'min_qty': r.min_qty,
                 'stock_available': r.stock_available,
                 'lead_time_days': r.lead_time_days,
-                'category': classify_product(r.product_name),
+                'category': r.category or classify_product(r.product_name),
                 'product_id': r.product_id,
                 'supplier_name': r.supplier.name if r.supplier else '',
                 'images': _get_quote_images(s, r.id),
@@ -1013,7 +1013,7 @@ def _auto_create_products(session, supplier_id):
     for prefix, qs in groups.items():
         # 用第一个报价的名称作为产品名
         first = qs[0]
-        cat = classify_product(first.product_name)
+        cat = first.category or classify_product(first.product_name)
 
         # 取第一条报价的第一张图片作为产品主图
         first_img = session.query(SupplierProductImage).filter(
@@ -1094,7 +1094,7 @@ def preview_supplier():
 
 @app.route('/api/upload/supplier', methods=['POST'])
 def upload_supplier():
-    from src.ingest.supplier_parser import parse_supplier_quotes
+    from src.ingest.supplier_parser import parse_supplier_quotes, parse_all_sheets
     import tempfile
     import shutil
     import json
@@ -1131,9 +1131,27 @@ def upload_supplier():
         img_dir = Path('data/images') / supplier.short_code
         img_dir.mkdir(parents=True, exist_ok=True)
 
-        df, mapping = parse_supplier_quotes(
-            tmp.name, supplier_name=name, column_override=column_override
-        )
+        # 多工作表报价表(如华雅:吊灯/吸顶灯/壁灯/年份表分页签)→ 全部导入,
+        # 灯型表(表名以"灯"结尾)按页签名自动定灯型;单表文件走原逻辑(含图片提取)。
+        sheet_summary = None
+        data_sheets = []
+        if suffix in ('.xlsx', '.xls'):
+            try:
+                data_sheets = [
+                    x for x in pd.ExcelFile(tmp.name).sheet_names
+                    if 'WpsReserved' not in str(x) and str(x).strip()
+                ]
+            except Exception:
+                data_sheets = []
+        if len(data_sheets) > 1:
+            df, sheet_summary = parse_all_sheets(
+                tmp.name, supplier_name=name, column_override=column_override
+            )
+            mapping = {}
+        else:
+            df, mapping = parse_supplier_quotes(
+                tmp.name, supplier_name=name, column_override=column_override
+            )
 
         # 守卫:认不出"产品名称/价格"列、或这两列解析出来全是空 → 直接拒绝，
         # 不要静默导入一堆空记录(用户踩过的真实坑:华雅报价表161条全空)。
@@ -1201,6 +1219,7 @@ def upload_supplier():
         return jsonify({
             'ok': True, 'supplier': name, 'quotes': quote_count, 'images': img_count,
             'products': product_count, 'missing_light_cost': missing_light_cost,
+            'sheets': sheet_summary,
         })
     except Exception as e:
         s.rollback()
