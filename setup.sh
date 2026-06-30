@@ -1,5 +1,5 @@
 #!/bin/bash
-# 渥古灯饰 — 一键初始化
+# 渥古灯饰 — 一键初始化(任意机器可用，不依赖任何本机个人文件)
 set -e
 cd "$(dirname "$0")"
 
@@ -10,53 +10,19 @@ if [ ! -d ".venv" ]; then
     python3 -m venv .venv
 fi
 source .venv/bin/activate
-pip install -q flask flask-cors pandas openpyxl sqlalchemy streamlit 2>/dev/null
+pip install -q -r requirements.txt
 
-# 重建数据库
-rm -f wogu_ledger.db
-python -c "from src.db import init_db; init_db(); print('数据库初始化完成')"
+# 初始化空数据库（不覆盖已有数据；首次运行才建库）
+if [ ! -f "wogu_ledger.db" ]; then
+    python -c "from src.db import init_db; init_db(); print('数据库初始化完成（空库）')"
+else
+    echo "数据库已存在，跳过初始化（如需重置请先手动删除 wogu_ledger.db）"
+fi
 
-# 导入捷觅照明真蚕丝数据
-python << 'EOF'
-from src.ingest.supplier_parser import parse_supplier_quotes
-from src.db import init_db, get_session
-from src.models import Supplier, SupplierQuote
-import pandas as pd, os
-
-init_db()
-s = get_session()
-
-supplier = Supplier(name='捷觅照明真蚕丝', short_code='JM')
-s.add(supplier)
-s.flush()
-
-df, images = parse_supplier_quotes(
-    os.path.expanduser('~/Desktop/真蚕丝报价表（4月24压缩更新）.xlsx'),
-    supplier_name='捷觅照明真蚕丝'
-)
-
-count = 0
-for _, row in df.iterrows():
-    q = SupplierQuote(
-        supplier_id=supplier.id,
-        product_name=str(row['product_name']),
-        spec=str(row.get('spec','')) if pd.notna(row.get('spec')) else None,
-        dimensions=str(row.get('dimensions','')) if pd.notna(row.get('dimensions')) else None,
-        is_mm_dimensions=bool(row.get('is_mm_dimensions', False)),
-        packing_dimensions=str(row.get('packing_dimensions','')) if pd.notna(row.get('packing_dimensions')) else None,
-        material=str(row.get('material','')) if pd.notna(row.get('material')) else None,
-        color=str(row.get('color','')) if pd.notna(row.get('color')) else None,
-        unit_price=float(row['unit_price']),
-        notes=str(row.get('notes','')) if pd.notna(row.get('notes')) else None,
-    )
-    s.add(q)
-    count += 1
-
-s.commit()
-print(f'导入: {count} 条报价')
-s.close()
-EOF
+mkdir -p data/images data/thumbnails data/backups
 
 echo ""
 echo "=== 初始化完成 ==="
 echo "启动: ./run.sh"
+echo "首次启动会在终端打印一个随机登录密码，请记录；"
+echo "也可以提前设置固定密码：export WOGU_PASSWORD=你的密码"

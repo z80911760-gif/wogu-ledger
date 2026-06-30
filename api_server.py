@@ -6,13 +6,14 @@
 
 import sys
 import os
+import secrets
 from pathlib import Path
 from datetime import date, datetime, timedelta
 
 PROJECT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT))
 
-from flask import Flask, jsonify, request, send_from_directory, send_file
+from flask import Flask, jsonify, request, send_from_directory, send_file, session, redirect
 from flask_cors import CORS
 from src.db import init_db, get_session
 from src.models import (
@@ -34,6 +35,91 @@ app = Flask(__name__, static_folder='static', static_url_path='')
 app.config['MAX_CONTENT_LENGTH'] = 64 * 1024 * 1024
 # 跨域:同源前端不需要跨域;如需第三方调用,把 origins 改成你的白名单域名
 CORS(app)
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+
+
+# ═══════════════════════════════════════════════════════════════
+#  登录门禁(公司内网共享密码) — data/ 下的文件不进 git,重启不丢密钥/密码
+# ═══════════════════════════════════════════════════════════════
+
+def _get_or_create_secret_key() -> str:
+    """Flask session 签名密钥：持久化到本地文件，重启服务不会让所有人掉登录"""
+    key_file = PROJECT / 'data' / '.secret_key'
+    if key_file.exists():
+        return key_file.read_text().strip()
+    key = secrets.token_hex(32)
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    key_file.write_text(key)
+    return key
+
+
+def _get_login_password() -> str:
+    """登录密码：环境变量 WOGU_PASSWORD 优先；否则首次启动随机生成并持久化保存。"""
+    env_pw = os.environ.get('WOGU_PASSWORD')
+    if env_pw:
+        return env_pw
+    pw_file = PROJECT / 'data' / '.login_password'
+    if pw_file.exists():
+        return pw_file.read_text().strip()
+    pw = secrets.token_urlsafe(9)
+    pw_file.parent.mkdir(parents=True, exist_ok=True)
+    pw_file.write_text(pw)
+    return pw
+
+
+app.secret_key = _get_or_create_secret_key()
+_LOGIN_PASSWORD = _get_login_password()
+if not os.environ.get('WOGU_PASSWORD'):
+    print(f"🔑 本次登录密码（已保存到 data/.login_password，固定密码请设置环境变量 WOGU_PASSWORD）：{_LOGIN_PASSWORD}")
+
+_LOGIN_PAGE = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>登录 · 渥古灯饰</title>
+<style>
+body{{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#0d0f1a;color:#e6e8f0;
+  display:flex;align-items:center;justify-content:center;height:100vh;margin:0}}
+form{{background:#161929;padding:2.5rem;border-radius:12px;width:300px;box-shadow:0 8px 30px rgba(0,0,0,.4)}}
+h2{{margin:0 0 1.2rem;text-align:center}}
+input{{width:100%;box-sizing:border-box;padding:0.7rem;margin-bottom:1rem;border-radius:6px;
+  border:1px solid #2a2e45;background:#0d0f1a;color:#e6e8f0;font-size:1rem}}
+button{{width:100%;padding:0.7rem;border:none;border-radius:6px;background:#6366f1;color:#fff;
+  font-size:1rem;cursor:pointer}}
+.err{{color:#f87171;font-size:0.85rem;text-align:center;margin:-0.5rem 0 1rem}}
+</style></head><body>
+<form method="POST" action="/login">
+  <h2>💡 渥古灯饰</h2>
+  {error}
+  <input type="password" name="password" placeholder="请输入访问密码" autofocus required>
+  <button type="submit">进入</button>
+</form></body></html>"""
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    if request.method == 'POST':
+        pw = request.form.get('password', '')
+        if secrets.compare_digest(pw, _LOGIN_PASSWORD):
+            session['authed'] = True
+            session.permanent = True
+            return redirect('/')
+        return _LOGIN_PAGE.format(error='<div class="err">密码错误</div>'), 401
+    return _LOGIN_PAGE.format(error='')
+
+
+@app.route('/logout')
+def logout():
+    session.clear()
+    return redirect('/login')
+
+
+@app.before_request
+def _require_login():
+    if request.path in ('/login', '/logout'):
+        return
+    if not session.get('authed'):
+        if request.path.startswith('/api/'):
+            return jsonify({'error': '未登录，请刷新页面重新登录'}), 401
+        return redirect('/login')
 
 @app.after_request
 def add_no_cache(response):
