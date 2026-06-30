@@ -30,6 +30,9 @@ from src.matcher.match_workflow import MatchWorkflow
 import pandas as pd
 
 app = Flask(__name__, static_folder='static', static_url_path='')
+# 上传大小上限 64MB:供应商报价表(含图)通常几MB~几十MB,够用;防超大文件拖垮服务
+app.config['MAX_CONTENT_LENGTH'] = 64 * 1024 * 1024
+# 跨域:同源前端不需要跨域;如需第三方调用,把 origins 改成你的白名单域名
 CORS(app)
 
 @app.after_request
