@@ -1,4 +1,11 @@
-"""图片匹配器 — 使用 CLIP 模型提取特征 + FAISS 向量索引进行相似度搜索"""
+"""图片匹配器 — 使用 CLIP 模型提取特征 + FAISS 向量索引进行相似度搜索
+
+⚠️ 实验性 / 未接入主界面：Flask 主看板（api_server.py）的"匹配"页已改为人工直选
+供应商报价（src/services 之外，见 /api/sku/<id>/link-quote），不再调用本模块。
+跨摄影棚拍摄的商品图天然存在角度/灯光/背景差异，纯图像相似度在小数据量场景下
+误判率偏高，所以未作为默认路径保留。如需重新接入自动匹配，建议保留人工确认环节、
+不要做成全自动确认。详见仓库 README「已知限制」。
+"""
 
 import os
 from typing import List, Tuple, Optional

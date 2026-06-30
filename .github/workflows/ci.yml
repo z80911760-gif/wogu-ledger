@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Lint (ruff)
+        run: ruff check src/ cli.py api_server.py scripts/ tests/
+
+      - name: Run tests
+        # test_matcher.py 需要联网下载 CLIP 模型，且对应的图片匹配功能目前是
+        # 实验性、未接入主界面的路径（见 README「已知限制」），跳过以保证 CI 稳定快速。
+        run: pytest tests/ -v --ignore=tests/test_matcher.py

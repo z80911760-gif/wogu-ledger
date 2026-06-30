@@ -1,4 +1,8 @@
-"""混合匹配器 — 图片+文本双重匹配，支持一人多供分析"""
+"""混合匹配器 — 图片+文本双重匹配，支持一人多供分析
+
+⚠️ 实验性 / 未接入主界面：依赖 image_matcher.py（CLIP+FAISS），同样未被
+Flask 主看板的当前匹配流程调用。详见仓库 README「已知限制」。
+"""
 
 from typing import List, Tuple, Optional, Dict
 from dataclasses import dataclass

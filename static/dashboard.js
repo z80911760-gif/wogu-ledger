@@ -830,6 +830,8 @@ async function unlinkSku(skuId) {
   } catch(e) { toast('解除失败', 'error'); }
 }
 
+// ⚠️ 实验性/死代码：调用后端的自动匹配接口(CLIP图片相似度),当前"匹配"页UI
+// 已改为人工直选供应商报价，没有任何按钮调用这个函数。详见 README「已知限制」。
 async function runMatch() {
   const r = $('#matchRunResult');
   if (r) r.textContent = '⏳ 执行中...';

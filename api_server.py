@@ -997,9 +997,12 @@ def unlink_sku_quote(sku_id):
         s.close()
 
 
+# ── 以下4个 /api/match/* 端点是实验性的自动匹配接口(CLIP图片+文字相似度)，
+# 当前前端"匹配"页已改为人工直选供应商报价(/api/sku/<id>/link-quote)，不再调用
+# 这几个端点。保留是为了以后想恢复自动候选推荐时可以直接用，详见 README「已知限制」。
 @app.route('/api/match/run', methods=['POST'])
 def match_run():
-    """一键执行匹配：报价→产品(必要时新建)，店铺SKU→产品"""
+    """[实验性/未接入主界面] 一键执行匹配：报价→产品(必要时新建)，店铺SKU→产品"""
     s = get_session()
     try:
         workflow = MatchWorkflow(s)
