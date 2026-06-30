@@ -949,6 +949,27 @@ def list_skus():
         s.close()
 
 
+@app.route('/api/sku/<int:sku_id>/suggest-quotes')
+def suggest_sku_quotes(sku_id):
+    """给店铺SKU推荐最可能对应的供应商报价（按文字/规格/品类综合打分排序）。
+
+    只返回排序建议，不做任何写入；最终关联仍要人工在前端点击确认。
+    """
+    s = get_session()
+    try:
+        from src.matcher.quote_recommender import suggest_quotes_for_sku
+        results = suggest_quotes_for_sku(s, sku_id, top_n=5)
+        return jsonify({'data': [
+            {
+                'quote_id': r.quote_id, 'product_name': r.product_name,
+                'product_code': r.product_code, 'supplier_name': r.supplier_name,
+                'unit_price': r.unit_price, 'score': r.score,
+            } for r in results
+        ]})
+    finally:
+        s.close()
+
+
 @app.route('/api/sku/<int:sku_id>/link-quote', methods=['POST'])
 def link_sku_quote(sku_id):
     """把店铺SKU手动关联到某条供应商报价（用户精准指定，取代模糊自动匹配）"""

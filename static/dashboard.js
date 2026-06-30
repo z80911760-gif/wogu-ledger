@@ -777,7 +777,7 @@ async function renderMatching() {
 }
 
 // ── 店铺产品手动选供应商报价 ──
-function openSkuPicker(skuId) {
+async function openSkuPicker(skuId) {
   window._pickerSkuId = skuId;
   if ($('#skuPickerDialog')) return;
   const overlay = document.createElement('div');
@@ -787,11 +787,33 @@ function openSkuPicker(skuId) {
   overlay.innerHTML = `<div class="lightbox-content" style="display:flex;flex-direction:column;gap:0.8rem;max-width:560px;width:92vw;max-height:90vh;overflow-y:auto">
     <button class="lightbox-close" onclick="this.closest('.lightbox').remove()">✕</button>
     <h3 style="margin:0">选择供应商报价</h3>
+    <div id="skuPickerSuggestions"></div>
     <input class="form-input" id="skuPickerSearch" placeholder="搜产品名/货号…" oninput="searchQuotesForSku()">
     <div id="skuPickerResults" style="max-height:50vh;overflow-y:auto"></div>
   </div>`;
   document.body.appendChild(overlay);
   $('#skuPickerSearch').focus();
+  loadSkuSuggestions(skuId);
+}
+
+async function loadSkuSuggestions(skuId) {
+  const box = $('#skuPickerSuggestions');
+  if (!box) return;
+  try {
+    const d = await api(`/api/sku/${skuId}/suggest-quotes`);
+    if (!d.data || !d.data.length) { box.innerHTML = ''; return; }
+    box.innerHTML = `
+      <div style="font-size:0.78rem;color:var(--text2)">🎯 推荐（按标题/规格/品类综合打分排序，仅供参考，请人工确认）</div>
+      ${d.data.map(q => `
+        <div class="quote-mini" style="align-items:center">
+          <span>${esc(q.supplier_name||'')} · ${esc(q.product_name||'')} <span style="color:var(--text3)">${esc(q.product_code||'')}</span>
+            <span class="badge ${q.score>=0.6?'badge-success':'badge-warning'}" style="margin-left:0.4rem">${(q.score*100).toFixed(0)}%</span>
+          </span>
+          <span style="display:flex;gap:0.5rem;align-items:center"><span class="price">¥${fmt(q.unit_price)}</span>
+          <button class="btn btn-sm btn-primary" onclick="linkSku(${q.quote_id})">选它</button></span>
+        </div>`).join('')}
+      <div style="font-size:0.75rem;color:var(--text3);margin:0.4rem 0">— 或者自己搜 —</div>`;
+  } catch(e) { box.innerHTML = ''; }
 }
 
 let _skuSearchTimer = null;
