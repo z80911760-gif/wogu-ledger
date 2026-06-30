@@ -859,6 +859,88 @@ def _get_quote_images(session, quote_id):
     return [{'path': i.image_path, 'type': i.image_type} for i in imgs]
 
 
+# 报价可编辑字段白名单 {字段: 类型}
+_QUOTE_EDITABLE = {
+    'product_name': 'str', 'product_code': 'str', 'spec': 'str', 'dimensions': 'str',
+    'material': 'str', 'color': 'str', 'style': 'str', 'wattage': 'str',
+    'voltage': 'str', 'weight': 'str', 'category': 'str', 'notes': 'str',
+    'packing_dimensions': 'str',
+    'unit_price': 'float', 'min_qty': 'int',
+}
+
+
+@app.route('/api/quotes/<int:quote_id>', methods=['POST'])
+def update_quote(quote_id):
+    """修改单条报价的文案/价格/规格等字段（前端"解锁→编辑→锁定"的保存动作）"""
+    s = get_session()
+    try:
+        quote = s.query(SupplierQuote).get(quote_id)
+        if not quote:
+            return jsonify({'error': '报价不存在'}), 404
+        data = request.get_json() or {}
+        # 先校验产品名不为空(若本次要改它)
+        if 'product_name' in data and not str(data.get('product_name') or '').strip():
+            return jsonify({'error': '产品名称不能为空'}), 400
+        for field, kind in _QUOTE_EDITABLE.items():
+            if field not in data:
+                continue
+            val = data[field]
+            if kind == 'str':
+                setattr(quote, field, str(val).strip() if val not in (None, '') else None)
+            elif kind == 'float':
+                setattr(quote, field, float(val) if val not in (None, '') else 0.0)
+            elif kind == 'int':
+                setattr(quote, field, int(val) if val not in (None, '') else 1)
+        s.commit()
+        return jsonify({'ok': True})
+    except (ValueError, TypeError) as e:
+        s.rollback()
+        return jsonify({'error': f'数据格式错误: {e}'}), 400
+    except Exception as e:
+        s.rollback()
+        return jsonify({'error': str(e)}), 500
+    finally:
+        s.close()
+
+
+@app.route('/api/quotes/<int:quote_id>/image', methods=['POST'])
+def update_quote_image(quote_id):
+    """替换/新增某条报价的主图（上传新图片文件）"""
+    import time
+    s = get_session()
+    try:
+        quote = s.query(SupplierQuote).get(quote_id)
+        if not quote:
+            return jsonify({'error': '报价不存在'}), 404
+        f = request.files.get('file')
+        if not f or not f.filename:
+            return jsonify({'error': '请上传图片文件'}), 400
+        supplier = s.query(Supplier).get(quote.supplier_id)
+        code = (supplier.short_code if supplier else 'EDIT') or 'EDIT'
+        img_dir = Path('data/images') / code
+        img_dir.mkdir(parents=True, exist_ok=True)
+        suffix = Path(f.filename).suffix.lower() or '.png'
+        fname = f"q{quote_id}_{int(time.time())}{suffix}"
+        f.save(str(img_dir / fname))
+        rel = f"data/images/{code}/{fname}"
+        existing = s.query(SupplierProductImage).filter_by(
+            quote_id=quote_id, image_type='main'
+        ).first()
+        if existing:
+            existing.image_path = rel
+        else:
+            s.add(SupplierProductImage(
+                quote_id=quote_id, image_path=rel, image_type='main', sort_order=0
+            ))
+        s.commit()
+        return jsonify({'ok': True, 'path': rel})
+    except Exception as e:
+        s.rollback()
+        return jsonify({'error': str(e)}), 500
+    finally:
+        s.close()
+
+
 @app.route('/api/quotes/<int:quote_id>/light-source', methods=['POST'])
 def update_quote_light_source(quote_id):
     """补填/修改某条报价的光源成本信息"""

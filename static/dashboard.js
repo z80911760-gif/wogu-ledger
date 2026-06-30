@@ -434,6 +434,7 @@ async function renderQuotes() {
   const [d, suppsRes] = await Promise.all([api(url), api('/api/suppliers')]);
   const supps = suppsRes.data;
   const tp = Math.ceil(d.total/PER_PAGE);
+  window._quotesData = d.data;   // 供 editQuote 取单条数据
 
   return `
     <div class="page-header"><h2>📋 供应商报价</h2><p>${d.total} 条报价</p></div>
@@ -466,6 +467,7 @@ async function renderQuotes() {
         <th>库存</th>
         <th>货期</th>
         <th style="width:70px">分类</th>
+        <th style="width:80px">操作</th>
       </tr></thead>
       <tbody>${d.data.map(r=>`
         <tr class="quote-row" ${r.images&&r.images[0]?`style="--thumb-url:url('${esc(thumb(r.images[0].path))}')"`:''}>
@@ -486,9 +488,99 @@ async function renderQuotes() {
           <td class="number">${r.stock_available||'—'}</td>
           <td class="number">${r.lead_time_days?r.lead_time_days+'天':'—'}</td>
           <td><span class="badge badge-neutral">${esc(r.category)}</span></td>
+          <td><button class="btn btn-sm" onclick="editQuote(${r.id})">✏️ 修改</button></td>
         </tr>`).join('')}</tbody>
     </table></div></div>
     ${paginate(d.total, PER_PAGE, currentPageNum)}`;
+}
+
+// ── 报价单条编辑(解锁→改→锁定) ──
+function editQuote(id) {
+  const q = (window._quotesData || []).find(x => x.id === id);
+  if (!q) { toast('未找到该报价', 'error'); return; }
+  if ($('#editQuoteDialog')) return;
+  // 可编辑字段定义 [字段, 中文名, 类型]
+  const fields = [
+    ['product_name', '产品名称', 'text'], ['product_code', '货号', 'text'],
+    ['category', '分类', 'text'], ['unit_price', '报价(元)', 'number'],
+    ['spec', '规格', 'text'], ['dimensions', '尺寸', 'text'],
+    ['packing_dimensions', '包装尺寸', 'text'], ['material', '材质', 'text'],
+    ['color', '颜色', 'text'], ['style', '风格', 'text'],
+    ['wattage', '功率', 'text'], ['voltage', '电压', 'text'],
+    ['weight', '重量', 'text'], ['min_qty', '起订量', 'number'],
+    ['notes', '备注', 'text'],
+  ];
+  const curImg = q.images && q.images[0] ? q.images[0].path : '';
+  const overlay = document.createElement('div');
+  overlay.className = 'lightbox';
+  overlay.id = 'editQuoteDialog';
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+  overlay.innerHTML = `
+    <div class="lightbox-content" style="display:flex;flex-direction:column;gap:0.8rem;max-width:560px;width:92vw;max-height:90vh;overflow-y:auto">
+      <button class="lightbox-close" onclick="this.closest('.lightbox').remove()">✕</button>
+      <h3 style="margin:0">✏️ 修改报价 <span style="font-size:0.8rem;color:var(--text2)">#${id}</span></h3>
+      <div id="editLockBar" style="display:flex;align-items:center;gap:0.6rem;padding:0.5rem 0.7rem;background:var(--bg2);border-radius:6px">
+        <span style="font-size:0.85rem">🔒 当前为只读，改之前请先解锁</span>
+        <button class="btn btn-primary btn-sm" id="unlockBtn" onclick="toggleQuoteLock(true)" style="margin-left:auto">🔓 解锁</button>
+        <button class="btn btn-sm" id="lockBtn" onclick="saveQuoteEdit(${id})" style="display:none;margin-left:auto">🔒 锁定保存</button>
+      </div>
+      <div style="display:flex;gap:1rem;align-items:flex-start">
+        <div style="flex:0 0 130px">
+          <div id="editImgPreview" style="width:130px;height:130px;border-radius:8px;background:var(--bg2) center/cover no-repeat;${curImg?`background-image:url('${esc(thumb(curImg))}')`:''};display:flex;align-items:center;justify-content:center;color:var(--text3)">${curImg?'':'📷'}</div>
+          <input type="file" id="editImgFile" accept="image/*" class="form-input" style="margin-top:0.4rem;font-size:0.7rem" disabled onchange="previewQuoteImg(this)">
+        </div>
+        <div style="flex:1;display:grid;grid-template-columns:1fr 1fr;gap:0.5rem">
+          ${fields.map(([k, label, type]) => `
+            <div class="form-group" style="${k==='product_name'||k==='spec'||k==='notes'?'grid-column:1/3':''}">
+              <label style="font-size:0.75rem">${label}</label>
+              <input class="form-input edit-q-field" data-field="${k}" type="${type}" value="${esc(q[k]!=null?String(q[k]):'')}" disabled>
+            </div>`).join('')}
+        </div>
+      </div>
+      <div id="editQuoteResult" style="font-size:0.85rem"></div>
+    </div>`;
+  document.body.appendChild(overlay);
+}
+
+function toggleQuoteLock(unlock) {
+  $$('.edit-q-field').forEach(el => { el.disabled = !unlock; });
+  const imgFile = $('#editImgFile'); if (imgFile) imgFile.disabled = !unlock;
+  $('#unlockBtn').style.display = unlock ? 'none' : '';
+  $('#lockBtn').style.display = unlock ? '' : 'none';
+  const bar = $('#editLockBar').querySelector('span');
+  if (bar) bar.textContent = unlock ? '🔓 已解锁，可以修改；改完点"锁定保存"' : '🔒 当前为只读，改之前请先解锁';
+}
+
+function previewQuoteImg(input) {
+  if (input.files && input.files[0]) {
+    const url = URL.createObjectURL(input.files[0]);
+    $('#editImgPreview').style.backgroundImage = `url('${url}')`;
+    $('#editImgPreview').textContent = '';
+  }
+}
+
+async function saveQuoteEdit(id) {
+  const payload = {};
+  $$('.edit-q-field').forEach(el => { payload[el.dataset.field] = el.value; });
+  if (!payload.product_name || !payload.product_name.trim()) { toast('产品名称不能为空', 'error'); return; }
+  const r = $('#editQuoteResult');
+  r.innerHTML = '<span style="color:var(--text2)">保存中…</span>';
+  try {
+    const res = await fetch(`/api/quotes/${id}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+    const data = await res.json();
+    if (!data.ok) { r.innerHTML = `<span class="result-err">❌ ${esc(data.error)}</span>`; return; }
+    // 若选了新图片,再上传
+    const imgFile = $('#editImgFile');
+    if (imgFile && imgFile.files && imgFile.files[0]) {
+      const fd = new FormData(); fd.append('file', imgFile.files[0]);
+      const ir = await fetch(`/api/quotes/${id}/image`, {method:'POST', body:fd});
+      const idata = await ir.json();
+      if (!idata.ok) { r.innerHTML = `<span class="result-err">文案已存,但图片失败: ${esc(idata.error)}</span>`; return; }
+    }
+    toast('修改已保存', 'success');
+    $('#editQuoteDialog').remove();
+    render('quotes');
+  } catch(e) { r.innerHTML = `<span class="result-err">❌ ${esc(e.message)}</span>`; }
 }
 
 function zoomImg(path) {
@@ -1287,6 +1379,10 @@ window.zoomImg = zoomImg;
 window.changeDays = changeDays;
 window.customDays = customDays;
 window.applyCustomDays = applyCustomDays;
+window.editQuote = editQuote;
+window.toggleQuoteLock = toggleQuoteLock;
+window.previewQuoteImg = previewQuoteImg;
+window.saveQuoteEdit = saveQuoteEdit;
 window.saveFixedCosts = saveFixedCosts;
 window.saveExpense = saveExpense;
 window.saveMarketingCost = saveMarketingCost;
