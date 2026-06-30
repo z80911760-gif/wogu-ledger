@@ -9,6 +9,7 @@ import os
 import secrets
 from pathlib import Path
 from datetime import date, datetime, timedelta
+from typing import Optional
 
 PROJECT = Path(__file__).resolve().parent
 sys.path.insert(0, str(PROJECT))
@@ -1807,5 +1808,29 @@ def upload_store_returns():
         os.unlink(tmp.name)
 
 
+def _detect_lan_ip() -> Optional[str]:
+    """探测本机在局域网里的IP（跨平台，不依赖 ifconfig/ipconfig 命令）。
+
+    用 UDP "连接"一个公网地址只是为了让操作系统选出本机用于出站的网卡IP，
+    不会真的发出任何数据包。探测失败（如完全离线）时返回 None，不影响启动。
+    """
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('8.8.8.8', 80))
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
 if __name__ == '__main__':
+    lan_ip = _detect_lan_ip()
+    print('🚀 渥古灯饰 Dashboard')
+    print('   本机访问: http://localhost:8899')
+    if lan_ip:
+        print(f'   同事在公司WiFi/内网下访问: http://{lan_ip}:8899')
+    else:
+        print('   未探测到局域网IP（可能未联网），仅本机可访问')
     app.run(host='0.0.0.0', port=8899, debug=False)
