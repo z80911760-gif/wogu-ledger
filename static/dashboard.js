@@ -398,7 +398,7 @@ async function renderCatalog() {
       const t = thumb(img);
       return `<div class="product-card" onclick="showDetail(${p.id})">
         <div class="img-wrap">${img?`<img src="${esc(t)}" loading="lazy" onerror="this.parentElement.innerHTML='<span class=img-fallback>📷</span>'">`:'<span class="img-fallback">📷</span>'}</div>
-        <div class="card-body"><div class="name">${esc(p.name)}</div><div class="meta"><span class="badge badge-info">${esc(p.category)}</span><span>${p.quote_count||0}报价</span></div></div>
+        <div class="card-body"><div class="name">${esc(p.name)}</div><div class="meta"><span class="badge badge-info">${esc(p.category)}</span><span>${p.quote_count||0}报价</span><span onclick="event.stopPropagation();editProduct(${p.id})" title="修改" style="cursor:pointer;margin-left:auto">✏️</span></div></div>
       </div>`;
     }).join('')}</div>`}`;
 }
@@ -422,6 +422,150 @@ async function showDetail(id) {
       </div></div>`;
     document.body.appendChild(overlay);
   } catch(e) { toast('加载失败', 'error'); }
+}
+
+// ── 产品(图库)单条编辑:解锁→改名/类别/换图/增删供应商→锁定 ──
+async function editProduct(id) {
+  if ($('#editProductDialog')) return;
+  let d;
+  try { d = await api(`/api/products/${id}`); }
+  catch(e) { toast('加载失败', 'error'); return; }
+  window._editProductId = id;
+  const img = d.images && d.images[0] ? d.images[0].path : '';
+  const overlay = document.createElement('div');
+  overlay.className = 'lightbox';
+  overlay.id = 'editProductDialog';
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+  overlay.innerHTML = `
+    <div class="lightbox-content" style="display:flex;flex-direction:column;gap:0.8rem;max-width:600px;width:92vw;max-height:90vh;overflow-y:auto">
+      <button class="lightbox-close" onclick="this.closest('.lightbox').remove()">✕</button>
+      <h3 style="margin:0">✏️ 修改产品 <span style="font-size:0.8rem;color:var(--text2)">#${id}</span></h3>
+      <div id="pLockBar" style="display:flex;align-items:center;gap:0.6rem;padding:0.5rem 0.7rem;background:var(--bg2);border-radius:6px">
+        <span style="font-size:0.85rem">🔒 当前为只读，改之前请先解锁</span>
+        <button class="btn btn-primary btn-sm" id="pUnlockBtn" onclick="toggleProductLock(true)" style="margin-left:auto">🔓 解锁</button>
+        <button class="btn btn-sm" id="pLockBtn" onclick="saveProductEdit(${id})" style="display:none;margin-left:auto">🔒 锁定保存</button>
+      </div>
+      <div style="display:flex;gap:1rem;align-items:flex-start">
+        <div style="flex:0 0 120px">
+          <div id="pImgPreview" style="width:120px;height:120px;border-radius:8px;background:var(--bg2) center/cover no-repeat;${img?`background-image:url('${esc(thumb(img))}')`:''};display:flex;align-items:center;justify-content:center;color:var(--text3)">${img?'':'📷'}</div>
+          <input type="file" id="pImgFile" accept="image/*" class="form-input" style="margin-top:0.4rem;font-size:0.7rem" disabled onchange="previewProductImg(this)">
+        </div>
+        <div style="flex:1;display:flex;flex-direction:column;gap:0.5rem">
+          <div class="form-group"><label style="font-size:0.75rem">产品名称</label><input class="form-input edit-p-field" data-field="name" value="${esc(d.name||'')}" disabled></div>
+          <div class="form-group"><label style="font-size:0.75rem">分类</label><input class="form-input edit-p-field" data-field="category" value="${esc(d.category||'')}" disabled></div>
+        </div>
+      </div>
+      <div>
+        <div style="font-size:0.85rem;font-weight:600;margin-bottom:0.4rem">关联的供应商报价（${d.quotes.length}）</div>
+        <div id="pQuoteList">${_renderProductQuotes(d.quotes)}</div>
+        <div id="pAddSupplier" style="display:none;margin-top:0.5rem">
+          <input class="form-input" id="pQuoteSearch" placeholder="搜产品名/货号添加供应商报价…" oninput="searchQuotesForProduct()">
+          <div id="pSearchResults" style="max-height:160px;overflow-y:auto;margin-top:0.3rem"></div>
+        </div>
+      </div>
+      <div id="editProductResult" style="font-size:0.85rem"></div>
+    </div>`;
+  document.body.appendChild(overlay);
+}
+
+function _renderProductQuotes(quotes) {
+  if (!quotes.length) return '<div style="color:var(--text3);font-size:0.8rem">暂无关联报价</div>';
+  return quotes.map(q => `
+    <div class="quote-mini" style="align-items:center">
+      <span>${esc(q.supplier_name||'未知')} · ${esc(q.product_name||'')}</span>
+      <span style="display:flex;align-items:center;gap:0.6rem">
+        <span class="price">¥${fmt(q.unit_price)}</span>
+        <span class="p-unlink" data-qid="${q.id}" onclick="unlinkQuote(${q.id})" title="移除" style="display:none;cursor:pointer;color:var(--danger)">✕</span>
+      </span>
+    </div>`).join('');
+}
+
+function toggleProductLock(unlock) {
+  $$('.edit-p-field').forEach(el => { el.disabled = !unlock; });
+  const f = $('#pImgFile'); if (f) f.disabled = !unlock;
+  $('#pUnlockBtn').style.display = unlock ? 'none' : '';
+  $('#pLockBtn').style.display = unlock ? '' : 'none';
+  $('#pAddSupplier').style.display = unlock ? '' : 'none';
+  $$('.p-unlink').forEach(el => { el.style.display = unlock ? '' : 'none'; });
+  const bar = $('#pLockBar').querySelector('span');
+  if (bar) bar.textContent = unlock ? '🔓 已解锁，可改名/类别/换图/增删供应商；改完点"锁定保存"' : '🔒 当前为只读，改之前请先解锁';
+}
+
+function previewProductImg(input) {
+  if (input.files && input.files[0]) {
+    const url = URL.createObjectURL(input.files[0]);
+    $('#pImgPreview').style.backgroundImage = `url('${url}')`;
+    $('#pImgPreview').textContent = '';
+  }
+}
+
+let _quoteSearchTimer = null;
+function searchQuotesForProduct() {
+  clearTimeout(_quoteSearchTimer);
+  _quoteSearchTimer = setTimeout(async () => {
+    const kw = $('#pQuoteSearch').value.trim();
+    if (!kw) { $('#pSearchResults').innerHTML = ''; return; }
+    try {
+      const d = await api('/api/quotes/search?q=' + encodeURIComponent(kw));
+      $('#pSearchResults').innerHTML = d.data.map(q => `
+        <div class="quote-mini" style="align-items:center">
+          <span>${esc(q.supplier_name||'')} · ${esc(q.product_name||'')} <span style="color:var(--text3)">${esc(q.product_code||'')}</span></span>
+          <span style="display:flex;align-items:center;gap:0.6rem"><span class="price">¥${fmt(q.unit_price)}</span>
+          <button class="btn btn-sm btn-primary" onclick="linkQuote(${q.id})">+ 加入</button></span>
+        </div>`).join('') || '<div style="color:var(--text3);font-size:0.8rem">无结果</div>';
+    } catch(e) { /* ignore */ }
+  }, 300);
+}
+
+async function linkQuote(qid) {
+  const pid = window._editProductId;
+  try {
+    const res = await fetch(`/api/products/${pid}/link-quote`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({quote_id:qid})});
+    const d = await res.json();
+    if (d.ok) { toast('已添加供应商', 'success'); await _refreshProductQuotes(pid); }
+    else toast('添加失败: '+(d.error||''), 'error');
+  } catch(e) { toast('添加失败', 'error'); }
+}
+
+async function unlinkQuote(qid) {
+  const pid = window._editProductId;
+  try {
+    const res = await fetch(`/api/products/${pid}/unlink-quote`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({quote_id:qid})});
+    const d = await res.json();
+    if (d.ok) { toast('已移除', 'success'); await _refreshProductQuotes(pid); }
+    else toast('移除失败', 'error');
+  } catch(e) { toast('移除失败', 'error'); }
+}
+
+async function _refreshProductQuotes(pid) {
+  try {
+    const d = await api(`/api/products/${pid}`);
+    $('#pQuoteList').innerHTML = _renderProductQuotes(d.quotes);
+    $$('.p-unlink').forEach(el => { el.style.display = ''; });  // 解锁态下保持可移除
+  } catch(e) { /* ignore */ }
+}
+
+async function saveProductEdit(id) {
+  const payload = {};
+  $$('.edit-p-field').forEach(el => { payload[el.dataset.field] = el.value; });
+  if (!payload.name || !payload.name.trim()) { toast('产品名称不能为空', 'error'); return; }
+  const r = $('#editProductResult');
+  r.innerHTML = '<span style="color:var(--text2)">保存中…</span>';
+  try {
+    const res = await fetch(`/api/products/${id}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+    const d = await res.json();
+    if (!d.ok) { r.innerHTML = `<span class="result-err">❌ ${esc(d.error)}</span>`; return; }
+    const f = $('#pImgFile');
+    if (f && f.files && f.files[0]) {
+      const fd = new FormData(); fd.append('file', f.files[0]);
+      const ir = await fetch(`/api/products/${id}/image`, {method:'POST', body:fd});
+      const idata = await ir.json();
+      if (!idata.ok) { r.innerHTML = `<span class="result-err">文案已存,图片失败: ${esc(idata.error)}</span>`; return; }
+    }
+    toast('产品已保存', 'success');
+    $('#editProductDialog').remove();
+    render('catalog');
+  } catch(e) { r.innerHTML = `<span class="result-err">❌ ${esc(e.message)}</span>`; }
 }
 
 // ═══════════════════════════════════════
@@ -1383,6 +1527,13 @@ window.editQuote = editQuote;
 window.toggleQuoteLock = toggleQuoteLock;
 window.previewQuoteImg = previewQuoteImg;
 window.saveQuoteEdit = saveQuoteEdit;
+window.editProduct = editProduct;
+window.toggleProductLock = toggleProductLock;
+window.previewProductImg = previewProductImg;
+window.searchQuotesForProduct = searchQuotesForProduct;
+window.linkQuote = linkQuote;
+window.unlinkQuote = unlinkQuote;
+window.saveProductEdit = saveProductEdit;
 window.saveFixedCosts = saveFixedCosts;
 window.saveExpense = saveExpense;
 window.saveMarketingCost = saveMarketingCost;

@@ -698,6 +698,133 @@ def product_detail(product_id):
         s.close()
 
 
+@app.route('/api/products/<int:product_id>', methods=['POST'])
+def update_product(product_id):
+    """修改产品名称/分类（图库 解锁→改→锁定 的保存动作）"""
+    s = get_session()
+    try:
+        p = s.query(Product).get(product_id)
+        if not p:
+            return jsonify({'error': '产品不存在'}), 404
+        data = request.get_json() or {}
+        if 'name' in data:
+            name = str(data.get('name') or '').strip()
+            if not name:
+                return jsonify({'error': '产品名称不能为空'}), 400
+            p.name = name
+        if 'category' in data:
+            p.category = str(data.get('category')).strip() or None
+        s.commit()
+        return jsonify({'ok': True})
+    except Exception as e:
+        s.rollback()
+        return jsonify({'error': str(e)}), 500
+    finally:
+        s.close()
+
+
+@app.route('/api/products/<int:product_id>/image', methods=['POST'])
+def update_product_image(product_id):
+    """替换产品主图"""
+    import time
+    s = get_session()
+    try:
+        p = s.query(Product).get(product_id)
+        if not p:
+            return jsonify({'error': '产品不存在'}), 404
+        f = request.files.get('file')
+        if not f or not f.filename:
+            return jsonify({'error': '请上传图片文件'}), 400
+        img_dir = Path('data/images') / 'products'
+        img_dir.mkdir(parents=True, exist_ok=True)
+        suffix = Path(f.filename).suffix.lower() or '.png'
+        fname = f"p{product_id}_{int(time.time())}{suffix}"
+        f.save(str(img_dir / fname))
+        rel = f"data/images/products/{fname}"
+        existing = s.query(ProductImage).filter_by(product_id=product_id, is_main=True).first()
+        if existing:
+            existing.image_path = rel
+        else:
+            s.add(ProductImage(product_id=product_id, image_path=rel, is_main=True))
+        s.commit()
+        return jsonify({'ok': True, 'path': rel})
+    except Exception as e:
+        s.rollback()
+        return jsonify({'error': str(e)}), 500
+    finally:
+        s.close()
+
+
+@app.route('/api/products/<int:product_id>/link-quote', methods=['POST'])
+def link_quote_to_product(product_id):
+    """把某条供应商报价关联到该产品（图库"增加供应商"）"""
+    s = get_session()
+    try:
+        p = s.query(Product).get(product_id)
+        if not p:
+            return jsonify({'error': '产品不存在'}), 404
+        qid = (request.get_json() or {}).get('quote_id')
+        quote = s.query(SupplierQuote).get(int(qid)) if qid else None
+        if not quote:
+            return jsonify({'error': '报价不存在'}), 404
+        quote.product_id = product_id
+        s.commit()
+        return jsonify({'ok': True})
+    except (ValueError, TypeError):
+        return jsonify({'error': 'quote_id 无效'}), 400
+    except Exception as e:
+        s.rollback()
+        return jsonify({'error': str(e)}), 500
+    finally:
+        s.close()
+
+
+@app.route('/api/products/<int:product_id>/unlink-quote', methods=['POST'])
+def unlink_quote_from_product(product_id):
+    """解除某条供应商报价与该产品的关联（图库"删减供应商"）"""
+    s = get_session()
+    try:
+        qid = (request.get_json() or {}).get('quote_id')
+        quote = s.query(SupplierQuote).get(int(qid)) if qid else None
+        if not quote:
+            return jsonify({'error': '报价不存在'}), 404
+        if quote.product_id == product_id:
+            quote.product_id = None
+            s.commit()
+        return jsonify({'ok': True})
+    except (ValueError, TypeError):
+        return jsonify({'error': 'quote_id 无效'}), 400
+    except Exception as e:
+        s.rollback()
+        return jsonify({'error': str(e)}), 500
+    finally:
+        s.close()
+
+
+@app.route('/api/quotes/search')
+def search_quotes():
+    """按产品名/货号搜索供应商报价（图库"添加供应商"的选择器用）"""
+    s = get_session()
+    try:
+        kw = (request.args.get('q') or '').strip()
+        query = s.query(SupplierQuote)
+        if kw:
+            like = f"%{kw}%"
+            query = query.filter(
+                SupplierQuote.product_name.like(like)
+                | SupplierQuote.product_code.like(like)
+            )
+        rows = query.order_by(SupplierQuote.id).limit(30).all()
+        return jsonify({'data': [{
+            'id': r.id, 'product_name': r.product_name, 'product_code': r.product_code,
+            'unit_price': r.unit_price, 'category': r.category,
+            'supplier_name': r.supplier.name if r.supplier else '',
+            'product_id': r.product_id,
+        } for r in rows]})
+    finally:
+        s.close()
+
+
 # ═══════════════════════════════════════════════════════════════
 #  匹配管理
 # ═══════════════════════════════════════════════════════════════
