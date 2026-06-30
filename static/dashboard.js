@@ -742,68 +742,92 @@ function zoomImg(path) {
 // 智能匹配
 // ═══════════════════════════════════════
 async function renderMatching() {
-  const [d, pending] = await Promise.all([
-    api('/api/products?per_page=200'),
-    api('/api/match/pending'),
-  ]);
-  const matched = d.data.filter(p=>p.sku_count>0);
-  const unmatched = d.data.filter(p=>p.sku_count===0);
-
-  const pendingRows = (pending.data || []).map(p => `
-    <tr>
-      <td>${esc(p.source_name)}</td>
-      <td>→ ${esc(p.target_product_name)}</td>
-      <td><span class="badge ${p.confidence>=0.7?'badge-warning':'badge-neutral'}">${(p.confidence*100).toFixed(0)}%</span></td>
-      <td>${p.source_type==='supplier_quote'?'供应商报价':'店铺SKU'}</td>
-      <td>
-        <button class="btn btn-sm btn-primary" onclick="confirmMatch('${p.source_type}',${p.source_id},${p.target_product_id})">✅ 确认</button>
-        <button class="btn btn-sm" onclick="rejectMatch('${p.source_type}',${p.source_id})">❌ 拒绝</button>
-      </td>
-    </tr>`).join('');
-
+  const sid = currentStoreId ? '?store_id=' + currentStoreId : '';
+  const d = await api('/api/skus' + sid);
+  const skus = d.data || [];
+  const linked = skus.filter(x => x.matched_quote);
+  const unlinked = skus.filter(x => !x.matched_quote);
   return `
-    <div class="page-header"><h2>🔗 智能匹配</h2><p>产品与店铺SKU关联状态</p></div>
-    <div class="filter-bar" style="margin-bottom:1rem;align-items:center">
-      <button class="btn btn-primary" onclick="runMatch()">🚀 一键执行匹配</button>
-      <span id="matchRunResult" style="margin-left:0.8rem;color:var(--text2);font-size:0.85rem"></span>
-    </div>
+    <div class="page-header"><h2>🔗 匹配（店铺产品 → 供应商报价）</h2><p>每个店铺产品手动指定它对应的供应商报价 —— 最精准</p></div>
     <div class="alert-grid">
-      <div class="alert-stat success"><div class="val">${matched.length}</div><div class="lbl">✅ 已匹配产品</div></div>
-      <div class="alert-stat warning"><div class="val">${unmatched.length}</div><div class="lbl">⚠️ 待匹配产品</div></div>
-      <div class="alert-stat info"><div class="val">${d.data.length}</div><div class="lbl">📦 总产品数</div></div>
-      <div class="alert-stat ${pending.total>0?'warning':'success'}"><div class="val">${pending.total}</div><div class="lbl">⏳ 待人工审核</div></div>
+      <div class="alert-stat info"><div class="val">${skus.length}</div><div class="lbl">📦 店铺产品</div></div>
+      <div class="alert-stat success"><div class="val">${linked.length}</div><div class="lbl">✅ 已关联供应商</div></div>
+      <div class="alert-stat warning"><div class="val">${unlinked.length}</div><div class="lbl">⚠️ 未关联</div></div>
     </div>
-    ${pending.total>0?`
-    <div class="section" style="margin-bottom:1rem">
-      <div class="section-title">⏳ 待人工审核 <span style="font-size:0.75rem;color:var(--text2);margin-left:0.5rem">中等置信度，需人工判断是否同一产品</span></div>
+    ${skus.length === 0 ? `
+      <div style="text-align:center;padding:3rem;color:var(--text2)">
+        <div style="font-size:2.5rem">🛒</div>
+        <p>还没有店铺产品。</p>
+        <p style="font-size:0.85rem">先到 <b>📥 导入</b> 页（选好店铺）上传"店铺产品 CSV"，再回这里把每个店铺产品<b>直接关联</b>到对应的供应商报价。</p>
+      </div>` : `
       <div class="table-wrap"><table>
-        <thead><tr><th>来源</th><th>候选产品</th><th>置信度</th><th>类型</th><th>操作</th></tr></thead>
-        <tbody>${pendingRows}</tbody>
-      </table></div>
-    </div>`:''}
-    <div class="section">
-      <div class="section-title">✅ 已匹配产品</div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>产品</th><th>分类</th><th>SKU数</th><th>报价数</th></tr></thead>
-        <tbody>${matched.slice(0,30).map(p=>`
-          <tr style="cursor:pointer" onclick="showDetail(${p.id})">
-            <td><strong>${esc(p.name)}</strong></td>
-            <td><span class="badge badge-info">${esc(p.category)}</span></td>
-            <td>${p.sku_count}</td>
-            <td>${p.quote_count}</td>
+        <thead><tr><th style="width:50px">图</th><th>店铺产品</th><th>规格</th><th>已关联供应商报价</th><th style="width:170px">操作</th></tr></thead>
+        <tbody>${skus.map(x => `
+          <tr>
+            <td>${x.image_path ? `<img src="${esc(thumb(x.image_path))}" style="width:40px;height:40px;object-fit:cover;border-radius:4px" onerror="this.style.display='none'">` : '—'}</td>
+            <td><strong>${esc(x.taobao_title)}</strong></td>
+            <td>${esc(x.spec || '—')}</td>
+            <td>${x.matched_quote ? `<span class="badge badge-success">${esc(x.matched_quote.supplier_name)} · ${esc(x.matched_quote.product_name)} ¥${fmt(x.matched_quote.unit_price)}</span>` : '<span class="badge badge-neutral">未关联</span>'}</td>
+            <td>
+              <button class="btn btn-sm btn-primary" onclick="openSkuPicker(${x.id})">${x.matched_quote ? '更换' : '选供应商报价'}</button>
+              ${x.matched_quote ? `<button class="btn btn-sm" onclick="unlinkSku(${x.id})">解除</button>` : ''}
+            </td>
           </tr>`).join('')}</tbody>
-      </table></div>
-    </div>
-    ${unmatched.length>0?`
-    <div class="section">
-      <div class="section-title">⚠️ 待匹配产品</div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>产品</th><th>分类</th><th>报价数</th></tr></thead>
-        <tbody>${unmatched.slice(0,20).map(p=>`
-          <tr><td>${esc(p.name)}</td><td><span class="badge badge-neutral">${esc(p.category)}</span></td><td>${p.quote_count}</td></tr>
-        `).join('')}</tbody>
-      </table></div>
-    </div>`:''}`;
+      </table></div>`}`;
+}
+
+// ── 店铺产品手动选供应商报价 ──
+function openSkuPicker(skuId) {
+  window._pickerSkuId = skuId;
+  if ($('#skuPickerDialog')) return;
+  const overlay = document.createElement('div');
+  overlay.className = 'lightbox';
+  overlay.id = 'skuPickerDialog';
+  overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+  overlay.innerHTML = `<div class="lightbox-content" style="display:flex;flex-direction:column;gap:0.8rem;max-width:560px;width:92vw;max-height:90vh;overflow-y:auto">
+    <button class="lightbox-close" onclick="this.closest('.lightbox').remove()">✕</button>
+    <h3 style="margin:0">选择供应商报价</h3>
+    <input class="form-input" id="skuPickerSearch" placeholder="搜产品名/货号…" oninput="searchQuotesForSku()">
+    <div id="skuPickerResults" style="max-height:50vh;overflow-y:auto"></div>
+  </div>`;
+  document.body.appendChild(overlay);
+  $('#skuPickerSearch').focus();
+}
+
+let _skuSearchTimer = null;
+function searchQuotesForSku() {
+  clearTimeout(_skuSearchTimer);
+  _skuSearchTimer = setTimeout(async () => {
+    const kw = $('#skuPickerSearch').value.trim();
+    if (!kw) { $('#skuPickerResults').innerHTML = ''; return; }
+    try {
+      const d = await api('/api/quotes/search?q=' + encodeURIComponent(kw));
+      $('#skuPickerResults').innerHTML = d.data.map(q => `
+        <div class="quote-mini" style="align-items:center">
+          <span>${esc(q.supplier_name || '')} · ${esc(q.product_name || '')} <span style="color:var(--text3)">${esc(q.product_code || '')}</span></span>
+          <span style="display:flex;gap:0.5rem;align-items:center"><span class="price">¥${fmt(q.unit_price)}</span>
+          <button class="btn btn-sm btn-primary" onclick="linkSku(${q.id})">选它</button></span>
+        </div>`).join('') || '<div style="color:var(--text3);font-size:0.8rem">无结果</div>';
+    } catch(e) { /* ignore */ }
+  }, 300);
+}
+
+async function linkSku(qid) {
+  const skuId = window._pickerSkuId;
+  try {
+    const res = await fetch(`/api/sku/${skuId}/link-quote`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({quote_id:qid})});
+    const d = await res.json();
+    if (d.ok) { toast('已关联', 'success'); const dlg=$('#skuPickerDialog'); if(dlg)dlg.remove(); render('matching'); }
+    else toast('关联失败: ' + (d.error || ''), 'error');
+  } catch(e) { toast('关联失败', 'error'); }
+}
+
+async function unlinkSku(skuId) {
+  try {
+    const res = await fetch(`/api/sku/${skuId}/unlink-quote`, {method:'POST'});
+    const d = await res.json();
+    if (d.ok) { toast('已解除', 'success'); render('matching'); }
+  } catch(e) { toast('解除失败', 'error'); }
 }
 
 async function runMatch() {
@@ -1534,6 +1558,10 @@ window.searchQuotesForProduct = searchQuotesForProduct;
 window.linkQuote = linkQuote;
 window.unlinkQuote = unlinkQuote;
 window.saveProductEdit = saveProductEdit;
+window.openSkuPicker = openSkuPicker;
+window.searchQuotesForSku = searchQuotesForSku;
+window.linkSku = linkSku;
+window.unlinkSku = unlinkSku;
 window.saveFixedCosts = saveFixedCosts;
 window.saveExpense = saveExpense;
 window.saveMarketingCost = saveMarketingCost;

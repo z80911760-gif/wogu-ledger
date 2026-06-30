@@ -829,6 +829,84 @@ def search_quotes():
 #  匹配管理
 # ═══════════════════════════════════════════════════════════════
 
+@app.route('/api/skus')
+def list_skus():
+    """列出店铺SKU(店铺产品)及其已关联的供应商报价 — 手动匹配页用"""
+    s = get_session()
+    try:
+        store_id = request.args.get('store_id')
+        q = s.query(ShopSku).filter(ShopSku.is_isolated == False)
+        if store_id:
+            q = q.filter(ShopSku.store_id == int(store_id))
+        rows = q.order_by(ShopSku.id).all()
+        out = []
+        for sku in rows:
+            mq = None
+            if sku.matched_quote_id:
+                quote = s.query(SupplierQuote).get(sku.matched_quote_id)
+                if quote:
+                    mq = {
+                        'id': quote.id, 'product_name': quote.product_name,
+                        'unit_price': quote.unit_price,
+                        'supplier_name': quote.supplier.name if quote.supplier else '',
+                    }
+            out.append({
+                'id': sku.id, 'taobao_title': sku.taobao_title, 'spec': sku.spec,
+                'image_path': sku.image_path, 'matched_quote': mq,
+            })
+        return jsonify({'data': out, 'total': len(out)})
+    finally:
+        s.close()
+
+
+@app.route('/api/sku/<int:sku_id>/link-quote', methods=['POST'])
+def link_sku_quote(sku_id):
+    """把店铺SKU手动关联到某条供应商报价（用户精准指定，取代模糊自动匹配）"""
+    s = get_session()
+    try:
+        sku = s.query(ShopSku).get(sku_id)
+        if not sku:
+            return jsonify({'error': 'SKU不存在'}), 404
+        qid = (request.get_json() or {}).get('quote_id')
+        quote = s.query(SupplierQuote).get(int(qid)) if qid else None
+        if not quote:
+            return jsonify({'error': '报价不存在'}), 404
+        sku.matched_quote_id = quote.id
+        sku.match_method = 'manual'
+        sku.match_confidence = 1.0
+        if quote.product_id:
+            sku.product_id = quote.product_id
+        s.commit()
+        return jsonify({'ok': True})
+    except (ValueError, TypeError):
+        return jsonify({'error': 'quote_id 无效'}), 400
+    except Exception as e:
+        s.rollback()
+        return jsonify({'error': str(e)}), 500
+    finally:
+        s.close()
+
+
+@app.route('/api/sku/<int:sku_id>/unlink-quote', methods=['POST'])
+def unlink_sku_quote(sku_id):
+    """解除店铺SKU与供应商报价的关联"""
+    s = get_session()
+    try:
+        sku = s.query(ShopSku).get(sku_id)
+        if not sku:
+            return jsonify({'error': 'SKU不存在'}), 404
+        sku.matched_quote_id = None
+        sku.match_method = None
+        sku.match_confidence = None
+        s.commit()
+        return jsonify({'ok': True})
+    except Exception as e:
+        s.rollback()
+        return jsonify({'error': str(e)}), 500
+    finally:
+        s.close()
+
+
 @app.route('/api/match/run', methods=['POST'])
 def match_run():
     """一键执行匹配：报价→产品(必要时新建)，店铺SKU→产品"""
