@@ -3,10 +3,8 @@
 电商全案财务大脑。从淘宝销售订单 + 供应商报价单出发，把"供应商报价 → 店铺产品 → 撞单关联 → 真实纯利"
 这条链路打通，按店铺、按产品算出每一笔生意的真实利润。
 
-[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
+[![CI](https://github.com/z80911760-gif/wogu-ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/z80911760-gif/wogu-ledger/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
-> 把上面 badge 里的 `OWNER/REPO` 换成你实际的 GitHub 仓库路径。
 
 ## 功能概览
 
@@ -56,7 +54,7 @@ wogu-ledger/
 ### macOS / Linux
 
 ```bash
-git clone <你的仓库地址>
+git clone https://github.com/z80911760-gif/wogu-ledger.git
 cd wogu-ledger
 ./setup.sh   # 建虚拟环境、装依赖、初始化空数据库
 ./run.sh     # 启动，终端会打印本机地址和局域网访问地址
