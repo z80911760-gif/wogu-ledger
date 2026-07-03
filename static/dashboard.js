@@ -745,6 +745,7 @@ async function renderMatching() {
   const sid = currentStoreId ? '?store_id=' + currentStoreId : '';
   const d = await api('/api/skus' + sid);
   const skus = d.data || [];
+  window._matchingSkus = skus;   // 供筛选/搜索用(客户端过滤,不重复请求)
   const linked = skus.filter(x => x.matched_quote);
   const unlinked = skus.filter(x => !x.matched_quote);
   return `
@@ -760,20 +761,43 @@ async function renderMatching() {
         <p>还没有店铺产品。</p>
         <p style="font-size:0.85rem">先到 <b>📥 导入</b> 页（选好店铺）上传"店铺产品 CSV"，再回这里把每个店铺产品<b>直接关联</b>到对应的供应商报价。</p>
       </div>` : `
+      <div style="display:flex;gap:0.8rem;align-items:center;margin-bottom:0.8rem;flex-wrap:wrap">
+        <input class="form-input" id="matchingSearch" placeholder="🔍 搜产品标题/规格…" style="max-width:280px" oninput="filterMatchingRows()">
+        <label style="display:flex;align-items:center;gap:0.3rem;font-size:0.85rem;cursor:pointer">
+          <input type="checkbox" id="matchingUnlinkedOnly" onchange="filterMatchingRows()"> 只看未关联（${unlinked.length}）
+        </label>
+      </div>
       <div class="table-wrap"><table>
         <thead><tr><th style="width:50px">图</th><th>店铺产品</th><th>规格</th><th>已关联供应商报价</th><th style="width:170px">操作</th></tr></thead>
-        <tbody>${skus.map(x => `
-          <tr>
-            <td>${x.image_path ? `<img src="${esc(thumb(x.image_path))}" style="width:40px;height:40px;object-fit:cover;border-radius:4px" onerror="this.style.display='none'">` : '—'}</td>
-            <td><strong>${esc(x.taobao_title)}</strong></td>
-            <td>${esc(x.spec || '—')}</td>
-            <td>${x.matched_quote ? `<span class="badge badge-success">${esc(x.matched_quote.supplier_name)} · ${esc(x.matched_quote.product_name)} ¥${fmt(x.matched_quote.unit_price)}</span>` : '<span class="badge badge-neutral">未关联</span>'}</td>
-            <td>
-              <button class="btn btn-sm btn-primary" onclick="openSkuPicker(${x.id})">${x.matched_quote ? '更换' : '选供应商报价'}</button>
-              ${x.matched_quote ? `<button class="btn btn-sm" onclick="unlinkSku(${x.id})">解除</button>` : ''}
-            </td>
-          </tr>`).join('')}</tbody>
+        <tbody id="matchingTbody">${_matchingRowsHtml(skus)}</tbody>
       </table></div>`}`;
+}
+
+function _matchingRowsHtml(skus) {
+  if (!skus.length) return '<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:1.5rem">没有符合条件的产品</td></tr>';
+  return skus.map(x => `
+    <tr>
+      <td>${x.image_path ? `<img src="${esc(thumb(x.image_path))}" style="width:40px;height:40px;object-fit:cover;border-radius:4px" onerror="this.style.display='none'">` : '—'}</td>
+      <td><strong>${esc(x.taobao_title)}</strong></td>
+      <td>${esc(x.spec || '—')}</td>
+      <td>${x.matched_quote ? `<span class="badge badge-success">${esc(x.matched_quote.supplier_name)} · ${esc(x.matched_quote.product_name)} ¥${fmt(x.matched_quote.unit_price)}</span>` : '<span class="badge badge-neutral">未关联</span>'}</td>
+      <td>
+        <button class="btn btn-sm btn-primary" onclick="openSkuPicker(${x.id})">${x.matched_quote ? '更换' : '选供应商报价'}</button>
+        ${x.matched_quote ? `<button class="btn btn-sm" onclick="unlinkSku(${x.id})">解除</button>` : ''}
+      </td>
+    </tr>`).join('');
+}
+
+function filterMatchingRows() {
+  const tbody = $('#matchingTbody');
+  if (!tbody) return;
+  const kw = ($('#matchingSearch')?.value || '').trim().toLowerCase();
+  const unlinkedOnly = $('#matchingUnlinkedOnly')?.checked;
+  let rows = window._matchingSkus || [];
+  if (unlinkedOnly) rows = rows.filter(x => !x.matched_quote);
+  if (kw) rows = rows.filter(x =>
+    (x.taobao_title || '').toLowerCase().includes(kw) || (x.spec || '').toLowerCase().includes(kw));
+  tbody.innerHTML = _matchingRowsHtml(rows);
 }
 
 // ── 店铺产品手动选供应商报价 ──
@@ -1504,7 +1528,11 @@ async function confirmSupplierImport() {
     const res = await fetch('/api/upload/supplier', {method:'POST', body:fd});
     const data = await res.json();
     if (data.ok) {
-      r.innerHTML = `<div class="result-ok">✅ 导入成功！${data.quotes} 条报价，${data.images} 张图片</div>`;
+      let html = `<div class="result-ok">✅ 导入成功！${data.quotes} 条报价，${data.images} 张图片</div>`;
+      if (data.skipped_rows && data.skipped_rows.length) {
+        html += `<div class="result-err" style="margin-top:0.4rem">⚠️ ${data.skipped_rows.length} 行价格无法识别，<b>未入库</b>（请在表格里补上数字价格后重新导入这部分）：<br>${data.skipped_rows.slice(0,10).map(x => `· ${esc(x.name)}（${esc(x.reason)}）`).join('<br>')}</div>`;
+      }
+      r.innerHTML = html;
       toast('供应商导入成功！', 'success');
     } else {
       r.innerHTML = `<div class="result-err">❌ ${esc(data.error)}</div>`;
@@ -1586,6 +1614,7 @@ window.openSkuPicker = openSkuPicker;
 window.searchQuotesForSku = searchQuotesForSku;
 window.linkSku = linkSku;
 window.unlinkSku = unlinkSku;
+window.filterMatchingRows = filterMatchingRows;
 window.saveFixedCosts = saveFixedCosts;
 window.saveExpense = saveExpense;
 window.saveMarketingCost = saveMarketingCost;

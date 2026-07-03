@@ -109,3 +109,83 @@ def test_suggest_quotes_sorted_and_filtered(db):
 
 def test_suggest_quotes_unknown_sku_returns_empty(db):
     assert suggest_quotes_for_sku(db, 99999) == []
+
+
+def test_category_conflict_penalized(db):
+    """品类冲突(吊灯SKU配落地灯报价)必须比品类一致的候选分数低得多。"""
+    sup = _make_supplier(db)
+    sku = ShopSku(taobao_sku_id="S5", taobao_title="北欧全铜水晶吊灯客厅灯", spec="直径60cm")
+    same_cat = SupplierQuote(
+        supplier_id=sup.id, product_name="全铜水晶吊灯", spec="", unit_price=300, category="吊灯",
+    )
+    conflict_cat = SupplierQuote(
+        supplier_id=sup.id, product_name="全铜水晶落地灯", spec="", unit_price=300, category="落地灯",
+    )
+    db.add_all([sku, same_cat, conflict_cat])
+    db.flush()
+    s_same = score_sku_quote(sku, same_cat)
+    s_conflict = score_sku_quote(sku, conflict_cat)
+    assert s_same - s_conflict > 0.5, (
+        f"品类冲突应大幅扣分: 一致={s_same}, 冲突={s_conflict}"
+    )
+
+
+def test_dimension_unit_unified(db):
+    """淘宝标题写cm、供应商写mm，同一尺寸应识别为吻合并加分。"""
+    sup = _make_supplier(db)
+    sku = ShopSku(taobao_sku_id="S6", taobao_title="现代简约吸顶灯", spec="直径60cm")
+    same_dim = SupplierQuote(
+        supplier_id=sup.id, product_name="吸顶灯", dimensions="600mm", unit_price=88, category="吸顶灯",
+    )
+    diff_dim = SupplierQuote(
+        supplier_id=sup.id, product_name="吸顶灯", dimensions="800mm", unit_price=88, category="吸顶灯",
+    )
+    db.add_all([sku, same_dim, diff_dim])
+    db.flush()
+    assert score_sku_quote(sku, same_dim) > score_sku_quote(sku, diff_dim), \
+        "60cm 和 600mm 是同一尺寸,应比 800mm 的候选分高"
+
+
+def test_material_synonym_matched(db):
+    """材质同义词(全铜/纯铜/黄铜)归一化后应识别为吻合。"""
+    sup = _make_supplier(db)
+    sku = ShopSku(taobao_sku_id="S7", taobao_title="纯铜吊灯", spec="")
+    quote = SupplierQuote(
+        supplier_id=sup.id, product_name="黄铜吊灯", spec="", unit_price=500, category="吊灯",
+    )
+    no_mat = SupplierQuote(
+        supplier_id=sup.id, product_name="铁艺吊灯", spec="", unit_price=200, category="吊灯",
+    )
+    db.add_all([sku, quote, no_mat])
+    db.flush()
+    assert score_sku_quote(sku, quote) > score_sku_quote(sku, no_mat), \
+        "纯铜和黄铜是同一材质,应比铁艺的候选分高"
+
+
+def test_realistic_taobao_title_vs_terse_quote_name(db):
+    """真实场景:营销噪音很多的长淘宝标题 vs 型号为主的短报价名,正确配对必须能排上来。
+
+    这是旧算法(整句字符相似度)的死穴:正确配对打分曾低到连推荐门槛都过不了。
+    """
+    sup = _make_supplier(db)
+    sku = ShopSku(
+        taobao_sku_id="S8",
+        taobao_title="现代简约吸顶灯圆形卧室灯led三色变光房间灯阳台过道灯具",
+        spec="直径40cm",
+    )
+    correct = SupplierQuote(
+        supplier_id=sup.id, product_name="LED圆形吸顶灯", dimensions="400mm",
+        unit_price=88, category="吸顶灯",
+    )
+    wrong = SupplierQuote(
+        supplier_id=sup.id, product_name="美式落地灯 布艺灯罩", spec="",
+        unit_price=150, category="落地灯",
+    )
+    db.add_all([sku, correct, wrong])
+    db.flush()
+    db.commit()
+
+    results = suggest_quotes_for_sku(db, sku.id, top_n=5)
+    assert len(results) >= 1, "正确配对必须出现在推荐列表里"
+    assert results[0].quote_id == correct.id, "正确配对必须排第一"
+    assert all(r.quote_id != wrong.id for r in results), "品类冲突的错误候选不应进推荐"

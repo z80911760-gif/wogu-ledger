@@ -921,29 +921,34 @@ def search_quotes():
 
 @app.route('/api/skus')
 def list_skus():
-    """列出店铺SKU(店铺产品)及其已关联的供应商报价 — 手动匹配页用"""
+    """列出店铺SKU(店铺产品)及其已关联的供应商报价 — 手动匹配页用
+
+    未关联的排在前面(匹配页的主要工作对象就是它们)；已关联报价一次性
+    批量查出，避免每个SKU单独查一次的 N+1 问题。
+    """
     s = get_session()
     try:
         store_id = request.args.get('store_id')
         q = s.query(ShopSku).filter(ShopSku.is_isolated == False)
         if store_id:
             q = q.filter(ShopSku.store_id == int(store_id))
-        rows = q.order_by(ShopSku.id).all()
-        out = []
-        for sku in rows:
-            mq = None
-            if sku.matched_quote_id:
-                quote = s.query(SupplierQuote).get(sku.matched_quote_id)
-                if quote:
-                    mq = {
-                        'id': quote.id, 'product_name': quote.product_name,
-                        'unit_price': quote.unit_price,
-                        'supplier_name': quote.supplier.name if quote.supplier else '',
-                    }
-            out.append({
-                'id': sku.id, 'taobao_title': sku.taobao_title, 'spec': sku.spec,
-                'image_path': sku.image_path, 'matched_quote': mq,
-            })
+        rows = q.order_by(ShopSku.matched_quote_id.isnot(None), ShopSku.id).all()
+
+        quote_ids = {sku.matched_quote_id for sku in rows if sku.matched_quote_id}
+        quotes_by_id = {}
+        if quote_ids:
+            for quote in s.query(SupplierQuote).filter(SupplierQuote.id.in_(quote_ids)):
+                quotes_by_id[quote.id] = {
+                    'id': quote.id, 'product_name': quote.product_name,
+                    'unit_price': quote.unit_price,
+                    'supplier_name': quote.supplier.name if quote.supplier else '',
+                }
+
+        out = [{
+            'id': sku.id, 'taobao_title': sku.taobao_title, 'spec': sku.spec,
+            'image_path': sku.image_path,
+            'matched_quote': quotes_by_id.get(sku.matched_quote_id),
+        } for sku in rows]
         return jsonify({'data': out, 'total': len(out)})
     finally:
         s.close()
@@ -1609,7 +1614,7 @@ def upload_supplier():
             new_image_paths.append(copied)
         df['image_paths'] = new_image_paths
 
-        quote_count, _, missing_light_cost = save_supplier_quotes(
+        quote_count, _, missing_light_cost, skipped_rows = save_supplier_quotes(
             s, supplier, df, light_source_cost=light_source_cost
         )
 
@@ -1621,6 +1626,8 @@ def upload_supplier():
             'ok': True, 'supplier': name, 'quotes': quote_count, 'images': img_count,
             'products': product_count, 'missing_light_cost': missing_light_cost,
             'sheets': sheet_summary,
+            # 价格洗不出数字(如"电议"/空)的行不入库,前端要明确提示用户补录
+            'skipped_rows': skipped_rows,
         })
     except Exception as e:
         s.rollback()

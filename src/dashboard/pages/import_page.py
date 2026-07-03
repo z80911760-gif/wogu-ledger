@@ -299,7 +299,12 @@ def _do_import_quotes(session, df, mapping, supplier_name, supplier_short):
             df["image_paths"] = new_img_paths
 
         progress.progress(0.3, text="正在写入数据库...")
-        imported, _, _ = save_supplier_quotes(session, supplier, df)
+        imported, _, _, skipped_rows = save_supplier_quotes(session, supplier, df)
+        if skipped_rows:
+            st.warning(
+                f"⚠️ {len(skipped_rows)} 行价格无法识别，未入库（请补上数字价格后重新导入）：\n"
+                + "\n".join(f"- {r['name']}: {r['reason']}" for r in skipped_rows[:10])
+            )
 
         config = session.query(SupplierConfig).filter(
             SupplierConfig.supplier_id == supplier.id

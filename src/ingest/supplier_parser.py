@@ -21,6 +21,7 @@ from typing import Dict, List, Optional, Tuple
 
 from .column_mapper import ColumnMapper, SUPPLIER_COLUMN_PATTERNS
 from .image_handler import ImageHandler
+from .normalizer import clean_int, clean_price
 
 
 def parse_supplier_quotes(
@@ -192,14 +193,16 @@ def parse_supplier_quotes(
             df_renamed.at[idx, "image_paths"] = [str(val)]
 
     # 6. 数据类型标准化
+    # 用 clean_price 而不是 pd.to_numeric:"¥135元"这类带符号/单位的价格
+    # to_numeric 会静默洗成 NaN,丢掉本来能救回来的数字
     if "unit_price" in df_renamed.columns:
-        df_renamed["unit_price"] = pd.to_numeric(df_renamed["unit_price"], errors="coerce")
+        df_renamed["unit_price"] = df_renamed["unit_price"].map(clean_price)
     if "min_qty" in df_renamed.columns:
-        df_renamed["min_qty"] = pd.to_numeric(df_renamed["min_qty"], errors="coerce").fillna(1).astype(int)
+        df_renamed["min_qty"] = df_renamed["min_qty"].map(lambda v: clean_int(v, default=1))
     if "stock_available" in df_renamed.columns:
-        df_renamed["stock_available"] = pd.to_numeric(df_renamed["stock_available"], errors="coerce")
+        df_renamed["stock_available"] = df_renamed["stock_available"].map(clean_int)
     if "lead_time_days" in df_renamed.columns:
-        df_renamed["lead_time_days"] = pd.to_numeric(df_renamed["lead_time_days"], errors="coerce")
+        df_renamed["lead_time_days"] = df_renamed["lead_time_days"].map(clean_int)
 
     # 7. 补充缺失列
     optional_cols = [
@@ -914,17 +917,34 @@ def _map_images_to_rows(
 
 
 def _score_header_row(values) -> int:
-    """一行单元格能匹配到多少个不同的标准字段（用于判断哪一行才是真正的表头）。"""
-    matched = set()
+    """给一行单元格打"像表头"的分（精确命中别名记2分，子串命中记1分）。
+
+    精确匹配必须比子串匹配权重高：报价表常见"两行表头"——第一行是
+    "产品信息/价格信息"这类分组大标题（只能靠子串沾边），第二行才是
+    "名称/规格/单价"真表头（精确命中别名）。若两种匹配同分，先出现的
+    分组标题行会被误选为表头，把真表头挤成脏数据行。
+    """
+    exact_fields = set()
+    fuzzy_fields = set()
     for cell in values:
         s = str(cell).strip()
         if not s or s.lower() == "nan":
             continue
+        # 先在全部字段里找精确命中(否则"带光源价"会被 spec 的"光源"子串截胡,
+        # 永远轮不到 unit_price 的精确别名"带光源价")
+        exact_hit = None
         for std, aliases in SUPPLIER_COLUMN_PATTERNS.items():
-            if any(a == s or a in s or s in a for a in aliases):
-                matched.add(std)
+            if any(a == s for a in aliases):
+                exact_hit = std
                 break
-    return len(matched)
+        if exact_hit:
+            exact_fields.add(exact_hit)
+            continue
+        for std, aliases in SUPPLIER_COLUMN_PATTERNS.items():
+            if any(a in s or s in a for a in aliases):
+                fuzzy_fields.add(std)
+                break
+    return len(exact_fields) * 2 + len(fuzzy_fields - exact_fields)
 
 
 def _find_header_row(raw_df: pd.DataFrame, max_scan: int = 15, min_score: int = 2) -> int:
@@ -961,11 +981,21 @@ def _read_file(file_path: str, sheet_name=None) -> pd.DataFrame:
         # 删行后索引会出现空缺，下游有按行号取值的逻辑(图片列)，必须重置成连续索引
         return df.reset_index(drop=True)
     elif suffix == ".csv":
-        raw = pd.read_csv(file_path, header=None)
+        # 编码级联:老版Excel/WPS另存的CSV基本都是GBK,直接utf-8读会崩
+        encoding = None
+        for enc in ("utf-8-sig", "gbk", "gb18030"):
+            try:
+                raw = pd.read_csv(file_path, header=None, encoding=enc)
+                encoding = enc
+                break
+            except (UnicodeDecodeError, UnicodeError):
+                continue
+        if encoding is None:
+            raise ValueError(f"无法识别CSV文件编码(尝试过utf-8/gbk/gb18030): {file_path}")
         hdr = _find_header_row(raw)
         if hdr > 0:
             print(f"  📍 检测到真正的表头在第 {hdr + 1} 行（上方 {hdr} 行是抬头/说明，已跳过）")
-        df = pd.read_csv(file_path, header=hdr)
+        df = pd.read_csv(file_path, header=hdr, encoding=encoding)
         return _drop_raw_header_rows(df).reset_index(drop=True)
     elif suffix == ".pdf":
         return _read_pdf(file_path)

@@ -72,12 +72,16 @@ def import_data(source_type: str, file_path: str, image_folder: str,
             if not supplier_name:
                 raise click.UsageError("供应商导入需要 --supplier 指定供应商名称")
             supplier = find_or_create_supplier(session, supplier_name)
-            quote_count, image_count, missing_light_cost = save_supplier_quotes(
+            quote_count, image_count, missing_light_cost, skipped = save_supplier_quotes(
                 session, supplier, df, light_source_cost=light_source_cost
             )
             click.echo(f"✅ 已导入 {quote_count} 条报价到「{supplier_name}」（关联图片 {image_count} 张）")
             if missing_light_cost:
                 click.echo(f"⚠️ 其中 {missing_light_cost} 条报价不含光源但未指定 --light-source-cost，需到看板手动补填光源单价")
+            if skipped:
+                click.echo(f"⚠️ {len(skipped)} 行价格无法识别，未入库（请在表格里补上数字价格后重新导入）:")
+                for s in skipped[:10]:
+                    click.echo(f"   - {s['name']}: {s['reason']}")
     finally:
         session.close()
 
@@ -223,12 +227,16 @@ def supplier_import(short_code, file_path, image_folder, light_source_cost):
         df, mapping = parse_supplier_quotes(
             file_path, supplier_name=existing_supplier.name, image_folder=image_folder
         )
-        quote_count, image_count, missing_light_cost = save_supplier_quotes(
+        quote_count, image_count, missing_light_cost, skipped = save_supplier_quotes(
             session, existing_supplier, df, light_source_cost=light_source_cost
         )
         click.echo(f"✅ 已导入 {quote_count} 条报价到 {existing_supplier.name}（关联图片 {image_count} 张）")
         if missing_light_cost:
             click.echo(f"⚠️ 其中 {missing_light_cost} 条报价不含光源但未指定 --light-source-cost，需到看板手动补填光源单价")
+        if skipped:
+            click.echo(f"⚠️ {len(skipped)} 行价格无法识别，未入库（请在表格里补上数字价格后重新导入）:")
+            for s in skipped[:10]:
+                click.echo(f"   - {s['name']}: {s['reason']}")
     except Exception as e:
         session.rollback()
         click.echo(f"❌ 导入失败: {e}")
